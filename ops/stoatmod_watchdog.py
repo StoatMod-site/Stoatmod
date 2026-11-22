@@ -10,7 +10,9 @@ ops/watchdog.env (see ops/watchdog.env.example). Alerts are written for a public
 ("Stoatmod bot", "AI moderation", "Website and dashboard") and how long it has been down. Details go to the journal.
 
 Written after an October 2026 outage: the AI host lost the production SSH key, production rebooted, the tunnel could not
-reconnect and nobody noticed for ~36 hours.
+reconnect and nobody noticed for ~36 hours. Since November 2026 it also checks that the dashboard API can still write to
+the database (restarting the API if not) and that the database's write-ahead log is not growing without bound, after a
+stuck database connection went unnoticed for 29 hours.
 """
 
 from __future__ import annotations
@@ -34,7 +36,12 @@ REPEAT_HOURS = 6
 HEARTBEAT_MAX_AGE = 180
 DISK_MAX_PERCENT = 90
 BOT_SERVICE = "stoatmod-bot"
+API_SERVICE = "stoat-dashboard-api"
 DEFAULT_SERVICES = "stoatmod-bot,stoat-dashboard-api,stoat-dashboard-web"
+DASHBOARD_API = "http://127.0.0.1:8081"
+API_RESTART_AFTER_MINUTES = 3  # of failed database checks before the dashboard API is restarted
+API_RESTART_SPACING = 900  # seconds between such restarts
+WAL_MAX_BYTES = 512 * 1024 * 1024
 PUBLIC_DOWN = {
     "Stoatmod bot": "The bot is offline, so commands and moderation are not working.",
     "AI moderation": "AI message and image checks are paused. Commands and the other protections keep working.",
@@ -134,6 +141,34 @@ def check_heartbeat(env: dict[str, str]) -> str | None:
     return None
 
 
+def check_dashboard_database(ops: dict[str, str]) -> str | None:
+    """Whether the dashboard API can still take the database write lock.
+
+    A running service and a readable database are not enough: on 2026-11-21 the API's connection was stuck in an old
+    transaction for 29 hours. It kept answering reads (from a frozen snapshot), so systemd and the heartbeat check saw
+    nothing, while every dashboard login and setting change failed."""
+    url = ops.get("DASHBOARD_API_URL", DASHBOARD_API).rstrip("/") + "/api/health/database"
+    try:
+        with urllib.request.urlopen(url, timeout=10) as response:
+            return None if response.status == 200 else f"the dashboard API database check answered {response.status}"
+    except urllib.error.HTTPError as exc:
+        return f"the dashboard API cannot write to the database (HTTP {exc.code})"
+    except (urllib.error.URLError, OSError) as exc:
+        return f"the dashboard API database check failed ({type(exc).__name__})"
+
+
+def check_database_log(env: dict[str, str]) -> str | None:
+    """A write-ahead log that keeps growing means some connection holds an old transaction. Internal only."""
+    path = env.get("MODERATION_DATABASE_PATH", f"{ROOT}/moderation.db") + "-wal"
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return None
+    if size > WAL_MAX_BYTES:
+        return f"the database write-ahead log is {size // (1024 * 1024)} MB; a connection is holding an old transaction"
+    return None
+
+
 def check_service(name: str) -> str | None:
     code, output = run(["systemctl", "is-active", name])
     return None if output == "active" else f"{name} is {output or 'not active'}"
@@ -197,12 +232,23 @@ def main() -> int:
     components = {
         "Stoatmod bot": ["bot heartbeat"] + [name for name in services if name == BOT_SERVICE],
         "AI moderation": ["ai"] + [name for name in services if name == tunnel],
-        "Website and dashboard": [name for name in services if name not in (BOT_SERVICE, tunnel)],
+        "Website and dashboard": [name for name in services if name not in (BOT_SERVICE, tunnel)] + ["dashboard database"],
     }
 
-    results: dict[str, str | None] = {"ai": check_ai(env), "bot heartbeat": check_heartbeat(env), "disk": check_disk()}
+    results: dict[str, str | None] = {"ai": check_ai(env), "bot heartbeat": check_heartbeat(env), "disk": check_disk(),
+                                      "dashboard database": check_dashboard_database(ops),
+                                      "database log": check_database_log(env)}
     for name in services:
         results[name] = check_service(name)
+
+    # A dashboard API stuck on its database does not crash, so systemd never restarts it. Restart it here.
+    if results["dashboard database"] and API_SERVICE in services and not results.get(API_SERVICE):
+        failures = state.get("dashboard database", {}).get("failures", 0) + 1
+        repairs = state.setdefault("repairs", {})
+        if failures >= API_RESTART_AFTER_MINUTES and now - repairs.get(API_SERVICE, 0) >= API_RESTART_SPACING:
+            run(["systemctl", "restart", API_SERVICE])
+            repairs[API_SERVICE] = now
+            log(f"restarted {API_SERVICE}: {results['dashboard database']}")
 
     # Repairs. systemd restarts crashed services itself; the tunnel and the GPU classifier need help.
     if results["ai"]:

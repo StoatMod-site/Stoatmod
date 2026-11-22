@@ -2,6 +2,7 @@ import importlib.util
 import os
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 
@@ -17,7 +18,8 @@ class WatchdogTests(unittest.TestCase):
     def setUp(self) -> None:
         self.original = {name: getattr(watchdog, name) for name in (
             "STATE_PATH", "read_env", "post_alert", "run", "kick_gpu_host",
-            "check_ai", "check_heartbeat", "check_disk", "check_service", "log")}
+            "check_ai", "check_heartbeat", "check_disk", "check_service", "log", "time",
+            "check_dashboard_database", "check_database_log", "WAL_MAX_BYTES")}
         self.temp = tempfile.TemporaryDirectory()
         watchdog.STATE_PATH = os.path.join(self.temp.name, "state.json")
         self.ops = {"ALERT_WEBHOOK_URL": "https://stoat.chat/api/webhooks/id/token",
@@ -34,6 +36,10 @@ class WatchdogTests(unittest.TestCase):
         watchdog.check_heartbeat = lambda env: None
         watchdog.check_disk = lambda: None
         watchdog.check_service = lambda name: None
+        watchdog.check_dashboard_database = lambda ops: None
+        watchdog.check_database_log = lambda env: None
+        self.clock = [time.time()]
+        watchdog.time = types.SimpleNamespace(time=lambda: self.clock[0])
 
     def tearDown(self) -> None:
         for name, value in self.original.items():
@@ -90,6 +96,82 @@ class WatchdogTests(unittest.TestCase):
             watchdog.main()
         self.assertFalse(any(command[:2] == ["systemctl", "restart"] for command in self.commands))
         self.assertEqual([title for title, _ in self.sent], ["AI moderation: outage"])
+
+
+    def test_a_dashboard_api_that_cannot_write_is_restarted_and_reported_without_details(self) -> None:
+        watchdog.check_dashboard_database = lambda ops: "the dashboard API cannot write to the database (HTTP 503) " + SECRET
+        restart = ["systemctl", "restart", "stoat-dashboard-api"]
+        for _ in range(2):
+            watchdog.main()
+            self.clock[0] += 60
+        self.assertNotIn(restart, self.commands)
+        watchdog.main()  # third minute: restart, and the public alert is due
+        self.clock[0] += 60
+        self.assertEqual(self.commands.count(restart), 1)
+        self.assertEqual([title for title, _ in self.sent], ["Website and dashboard: outage"])
+        for _ in range(5):  # still failing: no second restart within fifteen minutes
+            watchdog.main()
+            self.clock[0] += 60
+        self.assertEqual(self.commands.count(restart), 1)
+        self.clock[0] += 15 * 60
+        watchdog.main()
+        self.assertEqual(self.commands.count(restart), 2)
+        watchdog.check_dashboard_database = lambda ops: None
+        watchdog.main()
+        self.assertEqual([title for title, _ in self.sent], ["Website and dashboard: outage", "Website and dashboard: back to normal"])
+        text = " ".join(title + " " + description for title, description in self.sent)
+        for private in ("model-x", "203.0.113", "/opt", "HTTP", "database", "write"):
+            self.assertNotIn(private, text)
+
+    def test_a_stopped_dashboard_api_is_left_to_systemd(self) -> None:
+        watchdog.check_dashboard_database = lambda ops: "the dashboard API database check failed (URLError)"
+        watchdog.check_service = lambda name: "stoat-dashboard-api is failed" if name == "stoat-dashboard-api" else None
+        for _ in range(6):
+            watchdog.main()
+        self.assertNotIn(["systemctl", "restart", "stoat-dashboard-api"], self.commands)
+
+    def test_a_growing_database_log_is_never_posted(self) -> None:
+        watchdog.check_database_log = lambda env: "the database write-ahead log is 900 MB"
+        for _ in range(10):
+            watchdog.main()
+        self.assertEqual(self.sent, [])
+
+    def test_the_dashboard_database_check_reads_the_api(self) -> None:
+        import http.server
+        import threading
+
+        codes = [200, 503]
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                self.send_response(codes.pop(0) if self.path == "/api/health/database" else 404)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            ops = {"DASHBOARD_API_URL": f"http://127.0.0.1:{server.server_port}"}
+            self.assertIsNone(self.original["check_dashboard_database"](ops))
+            self.assertIn("HTTP 503", self.original["check_dashboard_database"](ops))
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertIn("failed", self.original["check_dashboard_database"]({"DASHBOARD_API_URL": f"http://127.0.0.1:{server.server_port}"}))
+
+    def test_the_database_log_check_measures_the_wal_file(self) -> None:
+        database = os.path.join(self.temp.name, "moderation.db")
+        env = {"MODERATION_DATABASE_PATH": database}
+        check = self.original["check_database_log"]
+        self.assertIsNone(check(env))  # no log file at all
+        with open(database + "-wal", "wb") as handle:
+            handle.write(b"x" * 2048)
+        self.assertIsNone(check(env))
+        watchdog.WAL_MAX_BYTES = 1024
+        self.assertIn("write-ahead log", check(env))
 
 
 if __name__ == "__main__":
