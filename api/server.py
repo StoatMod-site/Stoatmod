@@ -47,6 +47,7 @@ from api.discovery_og import render_server_card  # noqa: E402
 from image_safety import open_image  # noqa: E402
 from api import discovery_extras  # noqa: E402
 from api import role_manager  # noqa: E402
+from db_connection import start_guard, stop_guard, write_probe  # noqa: E402
 from api import discovery_thumbs  # noqa: E402
 
 
@@ -2928,10 +2929,38 @@ async def complete_verification(request: web.Request) -> web.Response:
 
 async def health(request: web.Request) -> web.Response:
     try:
-        _database(request).connection.execute("SELECT 1").fetchone()
+        connection = _database(request).connection
+        connection.execute("SELECT 1").fetchone()
+        # A connection stuck in an old transaction still answers SELECT 1 (from a frozen snapshot) but cannot write
+        # any more; report it so the status page and the watchdog see it (2026-11-21 outage).
+        age = connection.transaction_age() if hasattr(connection, "transaction_age") else None
+        if age is not None and age >= 30:
+            return web.json_response({"status": "error", "database": "stuck"}, status=503)
     except Exception:
         return web.json_response({"status": "error"}, status=503)
     return web.json_response({"status": "ok"})
+
+
+async def database_health(request: web.Request) -> web.Response:
+    """For the watchdog on this machine only: can this process take the database write lock right now?"""
+    if "X-Forwarded-For" in request.headers or _client_ip(request) not in {"127.0.0.1", "::1"}:
+        raise web.HTTPNotFound()
+    try:
+        problem = write_probe(_database(request).connection)
+    except Exception as exc:  # noqa: BLE001 - report, never crash the health check
+        problem = type(exc).__name__
+    if problem:
+        logging.getLogger("stoat_dashboard").warning("database_health_failed problem=%s", problem)
+        return web.json_response({"status": "error"}, status=503)
+    return web.json_response({"status": "ok"})
+
+
+async def database_guard(app: web.Application):
+    """End transactions left open across awaits (see db_connection) for as long as the API runs."""
+    connection = app[DATABASE_KEY].connection
+    start_guard(connection)
+    yield
+    await stop_guard(connection)
 
 
 def _heartbeat_age_seconds(heartbeat: dict[str, Any] | None) -> float | None:
@@ -3534,6 +3563,7 @@ def create_app(database_path: str = DATABASE_PATH) -> web.Application:
     app[STATUS_HISTORY_PATH_KEY] = os.getenv("STATUS_HISTORY_PATH", str(Path(database_path).parent / "status-history.sqlite3"))
     app[LOGIN_ATTEMPTS_KEY] = defaultdict(deque)
     app.router.add_get("/api/health", health)
+    app.router.add_get("/api/health/database", database_health)
     app.router.add_get("/api/public/status", public_system_status)
     app.router.add_get("/api/public/stats", public_stats)
     app.router.add_get("/api/public/discovery", public_discovery)
@@ -3717,6 +3747,7 @@ def create_app(database_path: str = DATABASE_PATH) -> web.Application:
         role_manager.StoatRoleClient(STOAT_API_BASE, lambda: STOAT_BOT_TOKEN),
     )
     app.cleanup_ctx.append(verification_retention)
+    app.cleanup_ctx.append(database_guard)
     app.on_cleanup.append(close_database)
     return app
 

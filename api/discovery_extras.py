@@ -1431,7 +1431,11 @@ async def apply_for_discovery(request: web.Request) -> web.Response:
         store.save_profile_fields(server_id, fields["language"], fields["categories"], fields["links"])
         store.connection.commit()
     except ValueError as exc:
+        store.connection.rollback()  # never leave half-saved profile fields holding the database lock
         return _error(request, str(exc))
+    except Exception:
+        store.connection.rollback()
+        raise
     return web.json_response(result, status=201)
 
 
@@ -1465,6 +1469,9 @@ async def update_listing(request: web.Request) -> web.Response:
     except ValueError as exc:
         store.connection.rollback()
         return _error(request, str(exc))
+    except Exception:
+        store.connection.rollback()  # never leave half-saved listing changes holding the database lock
+        raise
     database.add_event(
         server_id=server_id, event_type="discovery_listing_edited", actor_id=user_id,
         details={"edit_id": edit_id, "held": outcome.hold},

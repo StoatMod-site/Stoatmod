@@ -50,6 +50,7 @@ from application_flow import ApplicationFlow
 from reaction_role_flow import ReactionRoleFlow
 from channel_cache import ensure_message_channel_cached
 from gateway_access import AccessWatcher
+from db_connection import start_guard
 from join_limits import JoinLimitFlow, format_duration as format_join_limit_duration
 
 
@@ -10850,6 +10851,8 @@ def main() -> None:
         # reaction roles trust the gateway cache again.
         client.reaction_role_flow.connection_reset()
         access_watcher.start_sweeps()
+        # Ends transactions left open across awaits, so the bot cannot hold the database lock (db_connection).
+        start_guard(client.database.connection)
         await client.handle_ready(event)
 
     @client.on(stoat.ServerCreateEvent)
