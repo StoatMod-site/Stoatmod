@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from db_connection import RollbackOnLockConnection
 from privacy_cleanup import purge_retired_collection
 from appeal_privacy import AppealPrivacyStore, AUTOMATED_EVENTS
 from admin_credentials import admin_login_subject_hash
@@ -162,7 +163,8 @@ class CaptchaChallenge:
 class ModerationDatabase:
     def __init__(self, path: str | Path) -> None:
         self.path = str(path)
-        self.connection = sqlite3.connect(self.path, timeout=30.0)
+        # A write that fails on a lock must not leave the connection stuck in a stale transaction (see db_connection).
+        self.connection = sqlite3.connect(self.path, timeout=30.0, factory=RollbackOnLockConnection)
         try:
             self.connection.row_factory = sqlite3.Row
             self.connection.execute("PRAGMA busy_timeout=30000")
