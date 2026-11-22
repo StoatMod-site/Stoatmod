@@ -1,3 +1,4 @@
+import re
 import tempfile
 import unittest
 from datetime import timedelta
@@ -5,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from bot import GLOBAL_COMMAND_OWNER_ID, ModerationBot
+from bot import GLOBAL_COMMAND_OWNER_ID, SERVER_COMMAND_USAGES, ModerationBot
 from database import ModerationDatabase
 from localization import help_description
 
@@ -197,6 +198,19 @@ class ModerationCommandTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("~unban USER_ID", description)
             self.assertNotIn("~warn USER_ID [", description)
             self.assertNotIn("~ban USER_ID [", description)
+
+    def test_help_lists_only_commands_the_bot_answers_and_points_to_the_dashboard(self):
+        answered = set(SERVER_COMMAND_USAGES) | {"~help", "~language", "~report", "~global_report", "~support", "~info"}
+        for language in ("en", "fr", "pt", "es"):
+            description = help_description(language)
+            listed = set(re.findall(r"`(~[a-z_-]+)", description))
+            self.assertLessEqual(listed, answered, language)
+            self.assertNotIn("~alt-detection", description)
+            # The last section says that a few features need the dashboard, and how to open it.
+            self.assertIn("~dashboard", description.rsplit("\n\n", 1)[1], language)
+            # Help is one embed in every language.
+            self.assertLessEqual(len(description.encode("utf-8")), 1800, language)
+            self.assertNotIn("️", description)
 
 
 if __name__ == "__main__":

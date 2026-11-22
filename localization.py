@@ -80,119 +80,141 @@ MESSAGES = {
 
 HELP_DESCRIPTIONS = {
     "en": """**📋 General**
-`~help` - Show this command list
+`~help` - Show this list
 `~language [language]` - View or change the server language
-`~report` - Report an issue to this server's moderators from any channel
-`~global_report` - Report a user to the Stoatmod global team
-`~support` - Show support contact details
-`~info` - Show server settings
-`~bump` - Move an approved Discovery listing to the top every two hours
+`~report` - Report an issue to this server's moderators
+`~global_report` - Report a user to the Stoatmod team
+`~support` - Support contact details
+`~info` - Server settings
+`~bump` - Move your Discovery listing to the top (every 2 hours)
 
 **🚨 Moderation**
 `~warnings USER_ID` - View warnings
 `~warn USER_ID REASON` - Add a warning
+`~case CASE_ID` · `~cases USER_ID` - View a case or a member's cases
 `~remove CASE_ID` - Remove a case
-`~case CASE_ID` - View a case
-`~cases USER_ID` - View a member's cases
 `~appeal CASE_ID accept|deny REASON` - Decide an appeal
-`~mute USER_ID [DURATION] REASON` / `~unmute USER_ID REASON`
-`~unban USER_ID REASON`
-Use a mention or user ID. Mute duration goes before or after the reason; default: 1 hour.
-Reasons are required for moderation actions. `~remove CASE_ID` needs no reason.
-`~kick USER_ID REASON` / `~ban USER_ID REASON`
-List several members before the reason to kick or ban up to 25 at once.
+`~mute USER_ID [DURATION] REASON` · `~unmute USER_ID REASON`
+`~kick USER_ID REASON` · `~ban USER_ID REASON` · `~unban USER_ID REASON`
+Mention or ID. A reason is required, except for `~remove`. Mutes last 1 hour by default. List up to 25 members before the reason to kick or ban them at once. You need the matching Stoat permission and a higher role.
 
 **🔧 Configuration**
-`~setup` · `~policy` · `~dashboard` · `~bypass USER_ID REASON`
-`~join-protection` · `~alt-detection` · `~auto-role`
-`~approve USER_ID REASON` · `~deny USER_ID REASON`
-`~nickname-protection` · `~link-protection` · `~spam-detection` · `~image-scanning`
-`~moderator-exemption` · `~threshold` · `~categories`
-`~log CHANNEL_ID` · `~exclude ID` · `~include ID`""",
+`~setup` - Check Stoatmod's permissions
+`~dashboard` - Private dashboard login code
+`~log CHANNEL_ID` - Set the log channel
+`~policy` - Warnings before a mute, kick or ban
+`~threshold` · `~categories` - AI moderation settings
+`~exclude ID` · `~include ID` - Stop or resume moderation in a channel or category
+`~join-protection` · `~link-protection` · `~nickname-protection` · `~spam-detection` · `~image-scanning` · `~moderator-exemption`
+`~auto-role` - Roles for new members
+`~bypass USER_ID REASON` - Let a member skip the CAPTCHA
+`~approve` · `~deny USER_ID REASON` - Decide an application
+Changing a setting needs Manage Server.
+
+**💻 Dashboard**
+A few features require dashboard access: roles, reaction roles, polls, automations, application forms and Discovery. Use `~dashboard`.""",
     "fr": """**📋 Général**
-`~help` - Afficher cette liste de commandes
-`~language [langue]` - Afficher ou changer la langue du serveur
-`~report` - Signaler un problème aux modérateurs de ce serveur depuis n’importe quel salon
-`~global_report` - Signaler un utilisateur à l’équipe globale Stoatmod
-`~support` - Afficher les coordonnées d’assistance
-`~info` - Afficher les paramètres du serveur
-`~bump` - Remonter une annonce Discovery approuvée toutes les deux heures
+`~help` - Afficher cette liste
+`~language [langue]` - Voir ou changer la langue
+`~report` - Signaler un problème aux modérateurs
+`~global_report` - Signaler un utilisateur à Stoatmod
+`~support` - Assistance
+`~info` - Paramètres du serveur
+`~bump` - Remonter l’annonce Discovery (toutes les 2 h)
 
 **🚨 Modération**
-`~warnings USER_ID` - Afficher les avertissements
+`~warnings USER_ID` - Voir les avertissements
 `~warn USER_ID RAISON` - Ajouter un avertissement
+`~case CASE_ID` · `~cases USER_ID` - Un dossier ou ceux d’un membre
 `~remove CASE_ID` - Supprimer un dossier
-`~case CASE_ID` - Afficher un dossier
-`~cases USER_ID` - Afficher les dossiers d’un membre
 `~appeal CASE_ID accept|deny RAISON` - Décider d’un recours
-`~mute USER_ID [DURÉE] RAISON` / `~unmute USER_ID RAISON`
-`~unban USER_ID RAISON`
-`~kick USER_ID RAISON` / `~ban USER_ID RAISON`
-Mentionnez plusieurs membres avant la raison pour en expulser ou bannir jusqu’à 25 d’un coup.
+`~mute USER_ID [DURÉE] RAISON` · `~unmute USER_ID RAISON`
+`~kick USER_ID RAISON` · `~ban USER_ID RAISON` · `~unban USER_ID RAISON`
+Mention ou ID. Raison obligatoire, sauf `~remove`. Mute : 1 h par défaut. Jusqu’à 25 membres avant la raison pour expulser ou bannir d’un coup. Requiert la permission Stoat et un rôle plus haut.
 
 **🔧 Configuration**
-`~setup` · `~policy` · `~dashboard` · `~bypass USER_ID REASON`
-`~join-protection` · `~alt-detection` · `~auto-role`
-`~approve USER_ID REASON` · `~deny USER_ID REASON`
-`~nickname-protection` · `~link-protection` · `~spam-detection` · `~image-scanning`
-`~moderator-exemption` · `~threshold` · `~categories`
-`~log CHANNEL_ID` · `~exclude ID` · `~include ID`""",
+`~setup` - Vérifier les permissions
+`~dashboard` - Code privé du tableau de bord
+`~log CHANNEL_ID` - Salon des logs
+`~policy` - Sanctions selon les avertissements
+`~threshold` · `~categories` - Réglages de l’IA
+`~exclude ID` · `~include ID` - Ignorer ou vérifier un salon/une catégorie
+`~join-protection` · `~link-protection` · `~nickname-protection` · `~spam-detection` · `~image-scanning` · `~moderator-exemption`
+`~auto-role` - Rôles des nouveaux membres
+`~bypass USER_ID RAISON` - Dispenser du CAPTCHA
+`~approve` · `~deny USER_ID RAISON` - Décider d’une candidature
+Modifier un réglage requiert Manage Server.
+
+**💻 Tableau de bord**
+Certaines fonctions nécessitent le tableau de bord : rôles, rôles par réaction, sondages, automatisations, candidatures, Discovery (`~dashboard`).""",
     "pt": """**📋 Geral**
-`~help` - Mostrar esta lista de comandos
+`~help` - Mostrar esta lista
 `~language [idioma]` - Ver ou alterar o idioma do servidor
-`~report` - Denunciar um problema aos moderadores deste servidor a partir de qualquer canal
-`~global_report` - Denunciar um utilizador à equipa global do Stoatmod
-`~support` - Mostrar os contactos de suporte
-`~info` - Mostrar as definições do servidor
-`~bump` - Colocar um anúncio Discovery aprovado no topo a cada duas horas
+`~report` - Denunciar um problema aos moderadores
+`~global_report` - Denunciar um utilizador à equipa Stoatmod
+`~support` - Contactos de suporte
+`~info` - Definições do servidor
+`~bump` - Colocar o anúncio Discovery no topo (a cada 2 h)
 
 **🚨 Moderação**
 `~warnings USER_ID` - Ver advertências
 `~warn USER_ID MOTIVO` - Adicionar uma advertência
+`~case CASE_ID` · `~cases USER_ID` - Ver um caso ou os de um membro
 `~remove CASE_ID` - Remover um caso
-`~case CASE_ID` - Ver um caso
-`~cases USER_ID` - Ver os casos de um membro
 `~appeal CASE_ID accept|deny MOTIVO` - Decidir um recurso
-`~mute USER_ID [DURAÇÃO] MOTIVO` / `~unmute USER_ID MOTIVO`
-`~unban USER_ID MOTIVO`
-`~kick USER_ID MOTIVO` / `~ban USER_ID MOTIVO`
-Mencione vários membros antes do motivo para expulsar ou banir até 25 de uma vez.
+`~mute USER_ID [DURAÇÃO] MOTIVO` · `~unmute USER_ID MOTIVO`
+`~kick USER_ID MOTIVO` · `~ban USER_ID MOTIVO` · `~unban USER_ID MOTIVO`
+Menção ou ID. Motivo obrigatório, exceto em `~remove`. Mute: 1 h por omissão. Até 25 membros antes do motivo para expulsar ou banir de uma vez. Precisa da permissão Stoat certa e de um cargo acima.
 
 **🔧 Configuração**
-`~setup` · `~policy` · `~dashboard` · `~bypass USER_ID REASON`
-`~join-protection` · `~alt-detection` · `~auto-role`
-`~approve USER_ID REASON` · `~deny USER_ID REASON`
-`~nickname-protection` · `~link-protection` · `~spam-detection` · `~image-scanning`
-`~moderator-exemption` · `~threshold` · `~categories`
-`~log CHANNEL_ID` · `~exclude ID` · `~include ID`""",
+`~setup` - Verificar as permissões
+`~dashboard` - Código privado do painel
+`~log CHANNEL_ID` - Canal de registos
+`~policy` - Advertências antes de mute, expulsão ou ban
+`~threshold` · `~categories` - Definições da IA
+`~exclude ID` · `~include ID` - Ignorar ou verificar um canal/categoria
+`~join-protection` · `~link-protection` · `~nickname-protection` · `~spam-detection` · `~image-scanning` · `~moderator-exemption`
+`~auto-role` - Cargos para novos membros
+`~bypass USER_ID MOTIVO` - Dispensar do CAPTCHA
+`~approve` · `~deny USER_ID MOTIVO` - Decidir uma candidatura
+Alterar uma definição exige Manage Server.
+
+**💻 Painel**
+Algumas funcionalidades exigem o painel: cargos, cargos por reação, sondagens, automatizações, candidaturas e Discovery. Use `~dashboard`.""",
     "es": """**📋 General**
-`~help` - Mostrar esta lista de comandos
+`~help` - Mostrar esta lista
 `~language [idioma]` - Ver o cambiar el idioma del servidor
-`~report` - Denunciar un problema a los moderadores de este servidor desde cualquier canal
-`~global_report` - Denunciar a un usuario al equipo global de Stoatmod
-`~support` - Mostrar los datos de soporte
-`~info` - Mostrar la configuración del servidor
-`~bump` - Subir un anuncio Discovery aprobado cada dos horas
+`~report` - Denunciar un problema a los moderadores
+`~global_report` - Denunciar a un usuario al equipo de Stoatmod
+`~support` - Datos de soporte
+`~info` - Configuración del servidor
+`~bump` - Subir tu anuncio Discovery (cada 2 h)
 
 **🚨 Moderación**
 `~warnings USER_ID` - Ver advertencias
 `~warn USER_ID MOTIVO` - Añadir una advertencia
+`~case CASE_ID` · `~cases USER_ID` - Ver un caso o los de un miembro
 `~remove CASE_ID` - Eliminar un caso
-`~case CASE_ID` - Ver un caso
-`~cases USER_ID` - Ver los casos de un miembro
 `~appeal CASE_ID accept|deny MOTIVO` - Decidir una apelación
-`~mute USER_ID [DURACIÓN] MOTIVO` / `~unmute USER_ID MOTIVO`
-`~unban USER_ID MOTIVO`
-`~kick USER_ID MOTIVO` / `~ban USER_ID MOTIVO`
-Menciona a varios miembros antes del motivo para expulsar o banear hasta 25 a la vez.
+`~mute USER_ID [DURACIÓN] MOTIVO` · `~unmute USER_ID MOTIVO`
+`~kick USER_ID MOTIVO` · `~ban USER_ID MOTIVO` · `~unban USER_ID MOTIVO`
+Mención o ID. Motivo obligatorio, salvo en `~remove`. Mute: 1 h por defecto. Indica hasta 25 miembros antes del motivo para expulsarlos o banearlos a la vez. Necesitas el permiso de Stoat correspondiente y un rol superior.
 
 **🔧 Configuración**
-`~setup` · `~policy` · `~dashboard` · `~bypass USER_ID REASON`
-`~join-protection` · `~alt-detection` · `~auto-role`
-`~approve USER_ID REASON` · `~deny USER_ID REASON`
-`~nickname-protection` · `~link-protection` · `~spam-detection` · `~image-scanning`
-`~moderator-exemption` · `~threshold` · `~categories`
-`~log CHANNEL_ID` · `~exclude ID` · `~include ID`""",
+`~setup` - Comprobar los permisos
+`~dashboard` - Código privado del panel
+`~log CHANNEL_ID` - Canal de registros
+`~policy` - Advertencias antes de mute, expulsión o baneo
+`~threshold` · `~categories` - Ajustes de la IA
+`~exclude ID` · `~include ID` - Ignorar o revisar un canal o categoría
+`~join-protection` · `~link-protection` · `~nickname-protection` · `~spam-detection` · `~image-scanning` · `~moderator-exemption`
+`~auto-role` - Roles para miembros nuevos
+`~bypass USER_ID MOTIVO` - Eximir del CAPTCHA
+`~approve` · `~deny USER_ID MOTIVO` - Decidir una solicitud
+Cambiar un ajuste requiere Manage Server.
+
+**💻 Panel**
+Algunas funciones requieren el panel: roles, roles por reacción, encuestas, automatizaciones, solicitudes y Discovery. Usa `~dashboard`.""",
 }
 
 
