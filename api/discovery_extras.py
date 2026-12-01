@@ -83,7 +83,7 @@ SLUG_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9-]{1,30})[a-z0-9]$")
 SITE_ROUTE_SLUGS = frozenset({
     "_next", "_sites-preview", "about", "admin", "api", "appeal", "changelog", "compare",
     "content", "dashboard", "discovery", "docs", "features", "guides", "i18n", "lib",
-    "login", "owner", "privacy", "privacy-changes", "report", "security", "status", "verify",
+    "login", "owner", "privacy", "privacy-changes", "stoat-privacy", "report", "security", "status", "verify",
 })
 # Names people could mistake for Stoatmod or for future pages. Only the Stoatmod team can assign them.
 RESERVED_SLUGS = SITE_ROUTE_SLUGS | frozenset({
