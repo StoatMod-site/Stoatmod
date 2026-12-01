@@ -52,6 +52,23 @@ from channel_cache import ensure_message_channel_cached
 from gateway_access import AccessWatcher
 from db_connection import start_guard
 from join_limits import JoinLimitFlow, format_duration as format_join_limit_duration
+from server_change_logs import (
+    ACTOR_NEEDS_PERMISSION,
+    ACTOR_NOT_FOUND,
+    ACTOR_SELF,
+    DEFAULT_API_BASE,
+    AuditLogReader,
+    AuditMatch,
+    channel_moves,
+    code as change_log_code,
+    describe_moves,
+    has_view_audit_logs,
+    matches_channel_delete,
+    matches_channel_order,
+    matches_nickname,
+    nickname_text,
+    server_layout,
+)
 
 
 logger = logging.getLogger("stoat_moderator")
@@ -221,6 +238,15 @@ SERVER_PERMISSION_REQUIREMENTS = (
         "reset nicknames caught by nickname protection",
     ),
 )
+# Shown by ~setup and the dashboard but never counted as a setup issue: without these Stoatmod
+# still works, it just shows less. Each entry: (name, label, what it adds).
+OPTIONAL_SERVER_PERMISSIONS = (
+    (
+        "view_audit_logs",
+        "View Audit Logs",
+        "show who moved or deleted channels and changed nicknames in the log channel",
+    ),
+)
 EMBED_DESCRIPTION_LIMIT = 1800
 EMBED_TITLE_EMOJIS = (
     "🧪",
@@ -381,6 +407,12 @@ class ModerationBot(stoat.Client):
         self._captcha_tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
         self._global_ban_removal_suppressions: set[tuple[str, str]] = set()
         self._nickname_reset_suppressions: set[tuple[str, str]] = set()
+        # Channel move/delete and nickname log entries wait a moment for Stoat's audit log (server_change_logs).
+        self._change_log_tasks: set[asyncio.Task[None]] = set()
+        self._audit_log_reader = AuditLogReader(
+            lambda: getattr(getattr(self, "http", None), "token", "") or "",
+            lambda: getattr(getattr(self, "http", None), "_base", "") or DEFAULT_API_BASE,
+        )
         self._zero_tolerance_username_locks: dict[str, asyncio.Lock] = {}
         self._announcement_locks: dict[str, asyncio.Lock] = {}
         self._pending_ban_attribution: dict[
@@ -3254,6 +3286,7 @@ class ModerationBot(stoat.Client):
         )
 
     async def handle_server_update(self, event: stoat.ServerUpdateEvent) -> None:
+        self._log_channel_order_change(event)
         # The SDK writes its cache after handlers run. `after` already contains
         # the merged update, including explicit icon/banner removals.
         server = event.after
@@ -3273,9 +3306,20 @@ class ModerationBot(stoat.Client):
         server_id = str(getattr(channel, "server_id", "") or "")
         if not server_id:
             return
+        event_ms = time.time() * 1000
         try:
             await self.fetch_channel(event.channel_id)
         except stoat.NotFound:
+            # Read the category now: Stoat removes the channel from it once handlers finish.
+            self._schedule_change_log(
+                self._log_channel_deleted(
+                    server_id,
+                    event.channel_id,
+                    getattr(channel, "name", None),
+                    self._channel_category_title(server_id, event.channel_id),
+                    event_ms,
+                )
+            )
             removed = self.database.remove_deleted_channel_reference(
                 server_id, event.channel_id
             )
@@ -3296,6 +3340,157 @@ class ModerationBot(stoat.Client):
                 event.channel_id,
                 exc_info=True,
             )
+
+    # --- Log channel entries for channel moves/deletions and nickname changes (server_change_logs) ---
+
+    def _schedule_change_log(self, coroutine: typing.Coroutine[typing.Any, typing.Any, None]) -> None:
+        """Run a change log entry in the background: it waits a few seconds for Stoat's audit log."""
+        tasks = getattr(self, "_change_log_tasks", None)
+        if tasks is None:
+            tasks = self._change_log_tasks = set()
+        try:
+            task = asyncio.ensure_future(coroutine)
+        except Exception:  # noqa: BLE001 - e.g. no running event loop; the entry is skipped
+            coroutine.close()
+            logger.warning("change_log_schedule_failed", exc_info=True)
+            return
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    def _change_log_reader(self) -> AuditLogReader:
+        reader = getattr(self, "_audit_log_reader", None)
+        if reader is None:
+            reader = self._audit_log_reader = AuditLogReader(
+                lambda: getattr(getattr(self, "http", None), "token", "") or "",
+                lambda: getattr(getattr(self, "http", None), "_base", "") or DEFAULT_API_BASE,
+            )
+        return reader
+
+    async def _audit_actor_text(self, match: AuditMatch, *, member_id: str | None = None) -> str:
+        if match.status == "found" and match.actor_id:
+            if member_id is not None and match.actor_id == member_id:
+                return ACTOR_SELF
+            return change_log_code(await self._resolve_user_tag(match.actor_id), 100)
+        if match.status == "missing_permission":
+            return ACTOR_NEEDS_PERMISSION
+        return ACTOR_NOT_FOUND
+
+    def _channel_category_title(self, server_id: str, channel_id: str) -> str | None:
+        try:
+            server = self.get_server(server_id)
+            for category in (getattr(server, "categories", None) or []) if server is not None else []:
+                if channel_id in {str(channel) for channel in (getattr(category, "channels", None) or [])}:
+                    return str(getattr(category, "title", "") or "") or None
+        except Exception:  # noqa: BLE001 - the log entry is optional detail
+            logger.debug("channel_category_lookup_failed server_id=%s", server_id, exc_info=True)
+        return None
+
+    async def _log_channel_deleted(
+        self,
+        server_id: str,
+        channel_id: str,
+        name: str | None,
+        category_title: str | None,
+        event_ms: float,
+    ) -> None:
+        try:
+            if str(self.database.get_log_channel(server_id) or "") == channel_id:
+                return  # the log channel itself: nowhere to post
+            match = await self._change_log_reader().find(
+                server_id, "ChannelDelete", matches_channel_delete(channel_id), event_ms=event_ms
+            )
+            name = name or match.action.get("name") or channel_id
+            lines = [f"**Channel:** {change_log_code('#' + str(name))}"]
+            if category_title:
+                lines.append(f"**Category:** {change_log_code(category_title)}")
+            lines.append(f"**Deleted by:** {await self._audit_actor_text(match)}")
+            if match.reason:
+                lines.append(f"**Reason:** {change_log_code(match.reason, 300)}")
+            await self.send_log(server_id, "Channel deleted", "\n".join(lines), color="#ED4245")
+        except Exception:
+            logger.exception("channel_delete_log_failed server_id=%s channel_id=%s", server_id, channel_id)
+
+    def _log_channel_order_change(self, event: stoat.ServerUpdateEvent) -> None:
+        """Queue a log entry when a server update moved channels or categories (never raises)."""
+        partial = getattr(event, "server", None)
+        server_id = str(getattr(partial, "id", "") or "")
+        try:
+            if not server_id or (
+                getattr(partial, "internal_categories", stoat.UNDEFINED) is stoat.UNDEFINED
+                and getattr(partial, "channel_ids", stoat.UNDEFINED) is stoat.UNDEFINED
+            ):
+                return
+            before, after = getattr(event, "before", None), getattr(event, "after", None)
+            if before is None or after is None:
+                return
+            moves, category_moves = channel_moves(
+                server_layout(before.categories, before.channel_ids),
+                server_layout(after.categories, after.channel_ids),
+            )
+            if moves or category_moves:
+                self._schedule_change_log(
+                    self._log_channel_moves(server_id, moves, category_moves, time.time() * 1000)
+                )
+        except Exception:  # noqa: BLE001 - logging must not stop the server update handling
+            logger.exception("channel_move_detection_failed server_id=%s", server_id)
+
+    async def _log_channel_moves(
+        self,
+        server_id: str,
+        moves: list[typing.Any],
+        category_moves: list[typing.Any],
+        event_ms: float,
+    ) -> None:
+        try:
+            match = await self._change_log_reader().find(
+                server_id, "ServerEdit", matches_channel_order, event_ms=event_ms
+            )
+            blocks = describe_moves(moves, category_moves)
+            shown, hidden = blocks[:15], len(blocks) - 15
+            if moves and not category_moves:
+                title = "Channel moved" if len(moves) == 1 else "Channels moved"
+            elif category_moves and not moves:
+                title = "Category moved" if len(category_moves) == 1 else "Categories moved"
+            else:
+                title = "Channels moved"
+            parts = list(shown)
+            if hidden > 0:
+                parts.append(f"**More changes:** {hidden}")
+            actor = f"**Moved by:** {await self._audit_actor_text(match)}"
+            if match.reason:
+                actor += f"\n**Reason:** {change_log_code(match.reason, 300)}"
+            parts.append(actor)
+            await self.send_log(server_id, title, "\n\n".join(parts), color="#FAA61A")
+        except Exception:
+            logger.exception("channel_move_log_failed server_id=%s", server_id)
+
+    async def _log_nickname_change(
+        self,
+        server_id: str,
+        member_id: str,
+        member: object | None,
+        previous: object,
+        new: object,
+        *,
+        previous_known: bool,
+        event_ms: float,
+    ) -> None:
+        try:
+            match = await self._change_log_reader().find(
+                server_id, "MemberEdit", matches_nickname(member_id), event_ms=event_ms
+            )
+            user = member.get_user() if member is not None and hasattr(member, "get_user") else None
+            lines = [
+                f"**Member:** {change_log_code(await self._resolve_user_tag(member_id, user), 100)}",
+                f"**Before:** {nickname_text(previous, known=previous_known)}",
+                f"**After:** {nickname_text(new)}",
+                f"**Changed by:** {await self._audit_actor_text(match, member_id=member_id)}",
+            ]
+            if match.reason:
+                lines.append(f"**Reason:** {change_log_code(match.reason, 300)}")
+            await self.send_log(server_id, "Nickname changed", "\n".join(lines), color="#5865F2")
+        except Exception:
+            logger.exception("nickname_change_log_failed server_id=%s user_id=%s", server_id, member_id)
 
     @staticmethod
     def _complete_dashboard_member_count(
@@ -5263,6 +5458,17 @@ class ModerationBot(stoat.Client):
         previous_nick = event.before.nick if event.before is not None else None
         if event.before is not None and previous_nick == new_nick:
             return
+        self._schedule_change_log(
+            self._log_nickname_change(
+                event.member.server_id,
+                event.member.id,
+                member,
+                previous_nick,
+                new_nick,
+                previous_known=event.before is not None,
+                event_ms=time.time() * 1000,
+            )
+        )
         literal_slur_match = (
             new_nick is not None
             and new_nick is not stoat.UNDEFINED
@@ -6237,6 +6443,7 @@ class ModerationBot(stoat.Client):
                 "available": False,
                 "checked_at": checked_at,
                 "permissions": [],
+                "optional_permissions": [],
                 "missing_count": 0,
                 "inaccessible_channels": list(inaccessible_channel_ids or []),
                 "log_channel": {
@@ -6320,6 +6527,8 @@ class ModerationBot(stoat.Client):
             "available": True,
             "checked_at": checked_at,
             "permissions": permission_results,
+            # Kept apart from "permissions": discovery and rankings require every entry there to be granted.
+            "optional_permissions": self._optional_permission_results(server, bot_member),
             "missing_count": sum(
                 not bool(item["granted"]) for item in permission_results
             ),
@@ -6331,6 +6540,23 @@ class ModerationBot(stoat.Client):
                 "missing": log_missing,
             },
         }
+
+    @staticmethod
+    def _optional_permission_results(
+        server: object, bot_member: object
+    ) -> list[dict[str, object]]:
+        checks = {"view_audit_logs": has_view_audit_logs}
+        results: list[dict[str, object]] = []
+        for name, label, impact in OPTIONAL_SERVER_PERMISSIONS:
+            try:
+                granted = bool(checks[name](server, bot_member))
+            except Exception:
+                logger.debug("optional_permission_check_failed name=%s", name, exc_info=True)
+                granted = False
+            results.append(
+                {"name": name, "label": label, "impact": impact, "granted": granted}
+            )
+        return results
 
     async def _setup_audit_description(self, server: stoat.Server) -> str:
         bot_member = server.get_member(self.state.my_id)
@@ -6351,6 +6577,13 @@ class ModerationBot(stoat.Client):
             not bool(getattr(permissions, name, False))
             for _label, name in required_permissions
         )
+        # Optional permissions are listed but never added to ``issues``.
+        optional_lines = [
+            f"✅ {item['label']}"
+            if item["granted"]
+            else f"ℹ️ {item['label']} — optional: give it so Stoatmod can {item['impact']}"
+            for item in self._optional_permission_results(server, bot_member)
+        ]
         inaccessible_channels: list[str] = []
         get_overview = getattr(self.database, "get_dashboard_overview", None)
         if callable(get_overview):
@@ -6436,6 +6669,8 @@ class ModerationBot(stoat.Client):
         return (
             f"{summary}\n\n**Bot permissions**\n"
             + "\n".join(permission_lines)
+            + "\n\n**Optional permissions**\n"
+            + "\n".join(optional_lines)
             + f"\n\n**Channel access overrides**\n{channel_access_line}"
             + f"\n\n**Moderation logging**\n{log_line}"
             + "\n\n**Automatic roles & hierarchy**\n"
