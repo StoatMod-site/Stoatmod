@@ -47,6 +47,12 @@ PUBLIC_DOWN = {
     "AI moderation": "AI message and image checks are paused. Commands and the other protections keep working.",
     "Website and dashboard": "The website or the dashboard may not load.",
 }
+# Since November 2026 the AI host falls back to a text-only backup mode when its GPU fails (/health "text_only": true).
+# Fixed public wording, same rule as above.
+PUBLIC_TEXT_ONLY = ("AI image checks are paused while AI moderation runs in a text-only backup mode. Messages are still "
+                    "checked by AI, and commands and the other protections keep working. Image checks come back "
+                    "automatically.")
+PUBLIC_FULL_AGAIN = "AI image checks are working again. AI moderation is fully back."
 
 
 def in_planned_maintenance(ops: dict[str, str], component: str, now: float) -> bool:
@@ -62,6 +68,93 @@ def in_planned_maintenance(ops: dict[str, str], component: str, now: float) -> b
         if start <= now < end:
             return True
     return False
+
+
+# Fixed public wording for planned-maintenance announcements (same rule as PUBLIC_DOWN: no internal detail).
+PUBLIC_PLANNED = {
+    "Stoatmod bot": "The bot, so commands and moderation, may be unavailable for a short time.",
+    "AI moderation": "AI message and image checks may be paused for a short time.",
+    "Website and dashboard": "The website or the dashboard may not load for a short time.",
+}
+ANNOUNCE_START_GRACE = 30 * 60  # a window first seen this long after it began is not announced as "started"
+ANNOUNCE_END_GRACE = 6 * 3600  # likewise for "finished"
+ANNOUNCE_KEEP = 7 * 86400  # how long announcement bookkeeping is kept after a window ends
+
+
+def planned_windows(ops: dict[str, str]) -> list[dict]:
+    """PLANNED_MAINTENANCE windows for known public components, one per distinct start/end, listing their components."""
+    windows: dict[tuple[float, float], dict] = {}
+    for window in ops.get("PLANNED_MAINTENANCE", "").split(";"):
+        parts = [part.strip() for part in window.split("|")]
+        if len(parts) != 3 or parts[0] not in PUBLIC_PLANNED:
+            continue
+        try:
+            start, end = (datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() for value in parts[1:])
+        except ValueError:
+            continue
+        if end <= start:
+            continue
+        entry = windows.setdefault((start, end), {"start": start, "end": end, "components": []})
+        if parts[0] not in entry["components"]:
+            entry["components"].append(parts[0])
+    return list(windows.values())
+
+
+def utc_text(timestamp: float) -> str:
+    moment = datetime.fromtimestamp(timestamp, timezone.utc)
+    return f"{moment.day} {moment:%B %Y}, {moment:%H:%M} UTC"
+
+
+def announce_planned(ops: dict[str, str], state: dict, now: float, webhook: str) -> None:
+    """Tell the public channel about planned maintenance: once when it is scheduled, once when it starts, once when it ends.
+
+    Only the fixed public component wording is used. A failed post is retried on the next run; a window first seen long
+    after it began or ended is never announced, so old configuration cannot produce stale posts."""
+    if not webhook:
+        return
+    announced = state.setdefault("announced", {})
+    for key in list(announced):
+        try:
+            if float(key.split("|")[1]) < now - ANNOUNCE_KEEP:
+                del announced[key]
+        except (IndexError, ValueError):
+            del announced[key]
+
+    def send(title: str, description: str, colour: str) -> bool:
+        try:
+            post_alert(webhook, title, description, colour)
+            return True
+        except Exception as exc:  # noqa: BLE001 - alerting must never crash the watchdog
+            log(f"announcement failed: {type(exc).__name__}")
+            return False
+
+    for window in planned_windows(ops):
+        start, end = window["start"], window["end"]
+        entry = announced.setdefault(f"{start:.0f}|{end:.0f}", {})
+        lines = "\n".join(f"- {PUBLIC_PLANNED[name]}" for name in window["components"])
+        if now >= end:
+            if not entry.get("ended"):
+                if entry.get("posted") and now - end < ANNOUNCE_END_GRACE and not send(
+                        "Planned maintenance finished",
+                        "The planned maintenance window has ended. If something still looks wrong, see the status page.",
+                        "#3BA55D"):
+                    continue
+                entry["ended"] = now
+        elif now < start:
+            if not entry.get("scheduled") and send(
+                    "Planned maintenance scheduled",
+                    f"Planned maintenance is scheduled from {utc_text(start)} to {utc_text(end)}. During that time:\n{lines}\n"
+                    "See the status page for updates.", "#5B8DEF"):
+                entry["scheduled"] = entry["posted"] = now
+        elif not entry.get("started"):
+            late = now - start >= ANNOUNCE_START_GRACE
+            if late or send(
+                    "Planned maintenance has started",
+                    f"Planned maintenance is in progress and should be finished by {utc_text(end)}.\n{lines}\n"
+                    "See the status page for updates.", "#5B8DEF"):
+                entry["started"] = now
+                if not late:
+                    entry["posted"] = now
 
 
 def format_minutes(minutes: int) -> str:
@@ -98,14 +191,20 @@ def run(args: list[str], timeout: int = 30) -> tuple[int, str]:
         return 1, str(exc)
 
 
+_ai_health: dict = {}  # last /health body read by check_ai, for ai_text_only
+
+
 def check_ai(env: dict[str, str]) -> str | None:
     base = env.get("LOCAL_AI_BASE_URL", "http://127.0.0.1:18006").rstrip("/")
     expected = env.get("LOCAL_AI_EXPECTED_VERSION", "")
+    _ai_health.clear()
     try:
         with urllib.request.urlopen(base + "/health", timeout=20) as response:
             body = json.loads(response.read().decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
         return f"the AI service is not answering through the tunnel ({type(exc).__name__})"
+    if isinstance(body, dict):
+        _ai_health.update(body)
     if body.get("ok") is not True:
         return "the AI service reports it is not healthy"
     if expected and body.get("version") != expected:
@@ -114,6 +213,11 @@ def check_ai(env: dict[str, str]) -> str | None:
     if not isinstance(vision, dict) or vision.get("enabled") is not True:
         return "the AI service has image scanning disabled"
     return None
+
+
+def ai_text_only(env: dict[str, str]) -> bool:
+    """Whether the AI host is serving from its CPU fallback (text checks only, image checks paused)."""
+    return _ai_health.get("text_only") is True
 
 
 def check_heartbeat(env: dict[str, str]) -> str | None:
@@ -186,11 +290,12 @@ def kick_gpu_host(ops: dict[str, str]) -> str:
     if not host or not key or not os.path.exists(key):
         return "no GPU kick key configured"
     code, output = run([
-        "ssh", "-p", port, "-i", key, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
+        "ssh", "-T", "-p", port, "-i", key, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
         "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={ops.get('GPU_KNOWN_HOSTS') or ROOT + '/.ssh-ai/known_hosts'}",
         f"root@{host}",
     ], timeout=60)
-    lines = [line for line in output.splitlines() if line.strip() and "vast.ai" not in line and "Have fun" not in line]
+    lines = [line for line in output.splitlines() if line.strip() and "vast.ai" not in line and "Have fun" not in line
+             and "Pseudo-terminal will not be allocated" not in line]
     if "Permission denied" in output:
         return "the GPU host rejected the production SSH key"
     if "Host key verification failed" in output:
@@ -223,6 +328,10 @@ def main() -> int:
     except (OSError, ValueError):
         state = {}
     now = time.time()
+    try:
+        announce_planned(ops, state, now, webhook)
+    except Exception as exc:  # noqa: BLE001 - announcements must never stop the health checks
+        log(f"announcements failed: {type(exc).__name__}")
 
     tunnel = ops.get("AI_TUNNEL_SERVICE", "").strip()
     services = [name.strip() for name in ops.get("WATCH_SERVICES", DEFAULT_SERVICES).split(",") if name.strip()]
@@ -259,12 +368,16 @@ def main() -> int:
         if failures >= 2:
             kick = kick_gpu_host(ops)
             log(f"gpu kick: {kick}")
-            if tunnel and kick == "healthy" and not failures % 5 == 0:
+            healthy = kick.startswith("healthy")  # "healthy", or "healthy-text-only" from the CPU fallback
+            if tunnel and healthy and not failures % 5 == 0:
                 # The classifier is fine on the GPU host, so the tunnel is the broken part.
                 run(["systemctl", "restart", tunnel])
                 log(f"restarted {tunnel} (GPU side healthy)")
-            if kick not in ("healthy", "no GPU kick key configured"):
+            if not healthy and kick != "no GPU kick key configured":
                 results["ai"] = f"{results['ai']}; GPU host: {kick}"
+    text_only = not results["ai"] and ai_text_only(env)
+    if text_only:
+        log("AI text-only mode: the GPU host is serving from its CPU fallback, image checks are paused")
 
     # Internal detail goes to the journal only (journalctl -u stoatmod-watchdog).
     for name, problem in results.items():
@@ -278,6 +391,7 @@ def main() -> int:
     # The alert webhook posts to a PUBLIC channel: only fixed uptime wording per component, never the internal detail above
     # (no versions, hosts, service names, keys, paths or error text).
     public = state.setdefault("public", {})
+    scope = state.setdefault("ai_scope", {"minutes": 0, "notified": 0})
     for component, checks in components.items():
         entry = public.setdefault(component, {"minutes": 0, "alerted_at": 0})
         if any(results.get(check) for check in checks):
@@ -295,13 +409,44 @@ def main() -> int:
                 except Exception as exc:  # noqa: BLE001 - alerting must never crash the watchdog
                     log(f"alert failed: {type(exc).__name__}")
         else:
+            partial = component == "AI moderation" and text_only
             if entry.get("alerted_at") and webhook:
                 try:
-                    post_alert(webhook, f"{component}: back to normal",
-                               f"{component} is working again after about {format_minutes(entry['minutes'])}.", "#3BA55D")
+                    if partial:
+                        post_alert(webhook, f"{component}: text-only mode",
+                                   f"AI message checks are working again after about {format_minutes(entry['minutes'])}. "
+                                   f"{PUBLIC_TEXT_ONLY}", "#FAA61A")
+                        scope["notified"] = now
+                    else:
+                        post_alert(webhook, f"{component}: back to normal",
+                                   f"{component} is working again after about {format_minutes(entry['minutes'])}.", "#3BA55D")
+                        if component == "AI moderation":
+                            scope["notified"] = 0  # "back to normal" also covers the end of a text-only period
                 except Exception as exc:  # noqa: BLE001
                     log(f"recovery alert failed: {type(exc).__name__}")
             public[component] = {"minutes": 0, "alerted_at": 0}
+
+    # Text-only backup mode is not an outage, but the public channel hears when it starts (after ALERT_AFTER_MINUTES, or
+    # straight away when it ends an announced outage, above) and once when image checks are back.
+    if text_only:
+        scope["minutes"] = scope.get("minutes", 0) + 1
+        if not scope.get("notified") and scope["minutes"] >= ALERT_AFTER_MINUTES and webhook:
+            try:
+                post_alert(webhook, "AI moderation: text-only mode", PUBLIC_TEXT_ONLY, "#FAA61A")
+                scope["notified"] = now
+            except Exception as exc:  # noqa: BLE001
+                log(f"text-only alert failed: {type(exc).__name__}")
+    elif not results["ai"]:
+        if scope.get("notified") and webhook:
+            try:
+                post_alert(webhook, "AI moderation: back to normal", PUBLIC_FULL_AGAIN, "#3BA55D")
+            except Exception as exc:  # noqa: BLE001
+                log(f"full-service alert failed: {type(exc).__name__}")
+                scope["minutes"] = 0  # retried next run
+            else:
+                state["ai_scope"] = {"minutes": 0, "notified": 0}
+        else:
+            state["ai_scope"] = {"minutes": 0, "notified": 0}
 
     os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
     with open(STATE_PATH + ".tmp", "w", encoding="utf-8") as handle:

@@ -38,6 +38,8 @@ def service(key, status, detail, *, now=None, **extra):
 
 
 RETRY_DELAY = 3  # one dropped request or a restart blip should not be recorded as 30 seconds of downtime
+TEXT_ONLY_DETAIL = ("Text-only scanning: messages are being checked by AI, but image checks are paused while the AI "
+                    "runs in backup mode.")
 
 
 async def probe(session, url, *, expect_json=True, retries=1):
@@ -87,10 +89,19 @@ async def collect(session, api_url, web_url, model_url):
     services.append(service("dashboard", "operational" if web_ok else "outage",
                             "The dashboard is loading normally." if web_ok else "The dashboard did not respond to its health check.", response_ms=web_ms))
     model_ok = bool(model and model.get("ok") is True and model.get("ready", True) is not False)
-    services.append(service("local_ai", "unknown" if not model_url else "operational" if model_ok else "outage",
-                            "No local model endpoint is configured." if not model_url else "The local model is loaded and responding." if model_ok else "The local model did not pass its readiness check.",
-                            response_ms=model_ms,
-                            model_name=str(model.get("model_name") or "Local moderation model")[:60] if model else "Local moderation model"))
+    # The AI host's CPU fallback answers text only while its GPU is unusable ("text_only": true in /health).
+    text_only = model_ok and model.get("text_only") is True
+    if not model_url:
+        model_status, model_detail = "unknown", "No local model endpoint is configured."
+    elif text_only:
+        model_status, model_detail = "degraded", TEXT_ONLY_DETAIL
+    elif model_ok:
+        model_status, model_detail = "operational", "The local model is loaded and responding."
+    else:
+        model_status, model_detail = "outage", "The local model did not pass its readiness check."
+    services.append(service("local_ai", model_status, model_detail, response_ms=model_ms,
+                            model_name=str(model.get("model_name") or "Local moderation model")[:60] if model else "Local moderation model",
+                            **({"scanning": "text-only"} if text_only else {})))
     return services
 
 
