@@ -317,6 +317,28 @@ class ReactionRoleTests(unittest.IsolatedAsyncioTestCase):
         data = await ReactionRoleFlow(self.bot).directory("server")
         self.assertEqual([c["id"] for c in data["channels"]], ["own"])
 
+    async def test_directory_marks_channels_where_a_panel_cannot_be_posted(self):
+        full = dict(view_channel=True, read_message_history=True, send_messages=True, send_embeds=True, react=True)
+        ok, muted, unknown = self.text_channel("ok"), self.text_channel("muted"), self.text_channel("unknown")
+        ok.permissions_for = Mock(return_value=stoat.Permissions(**full))  # no Manage Messages: still fine
+        muted.permissions_for = Mock(return_value=stoat.Permissions(**{**full, "send_messages": False, "react": False}))
+        unknown.permissions_for = Mock(side_effect=stoat.NoData(what="server", type="BaseServerChannel.server"))
+        channels = {"ok": ok, "muted": muted, "unknown": unknown}
+        self.server.channel_ids = list(channels)
+        self.server.get_member = Mock(return_value=self.bot_member)
+        self.bot.get_server = Mock(return_value=self.server)
+        self.bot.get_channel = Mock(side_effect=channels.get)
+        data = await ReactionRoleFlow(self.bot).directory("server")
+        self.assertEqual({c["id"]: c["missing"] for c in data["channels"]},
+            {"ok": [], "muted": ["Send Messages", "React"], "unknown": []})
+
+    def test_publishing_into_a_channel_missing_permissions_is_refused(self):
+        self.store.set_directory("server", {**self.directory,
+            "channels": [{"id": "channel", "name": "Roles", "missing": ["Send Messages"]}]})
+        with self.assertRaisesRegex(ValueError, "Give it Send Messages there"):
+            self.store.validate("server", self.config)
+        self.store.validate("server", self.config, draft=True)  # drafts can still be saved
+
     def test_directory_is_refreshed_once_it_is_ten_minutes_old(self):
         stale = self.store.directory_is_stale
         fresh_time = datetime.now(timezone.utc).isoformat(timespec="seconds")

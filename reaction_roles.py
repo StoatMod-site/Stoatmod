@@ -117,6 +117,9 @@ class ReactionRoleStore:
         directory = directory or {"channels":[], "roles":[], "emojis":[]}
         if not draft and result["channel_id"] not in {c["id"] for c in directory["channels"]}:
             raise ValueError("Choose a text channel in this server.")
+        chosen = next((c for c in directory["channels"] if c["id"] == result["channel_id"]), None)
+        if not draft and chosen and chosen.get("missing"):
+            raise ValueError(f"Stoatmod can't post a panel in this channel. Give it {', '.join(chosen['missing'])} there.")
         roles = {r["id"]:r for r in directory["roles"]}
         custom = {e["id"] for e in directory["emojis"]}
         options = payload.get("options")

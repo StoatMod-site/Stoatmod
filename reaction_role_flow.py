@@ -22,6 +22,11 @@ MEMBER_TRUST_SECONDS = 300
 # A channel found only through the server's categories or Stoat's full channel list is looked
 # up at most this often (whether the bot could see it or not), so clicks don't refetch it.
 EXTRA_CHANNEL_SECONDS = 300
+# What publishing a panel needs in its channel: read the channel's recent messages, post the
+# embed and add the option reactions. The dashboard greys out channels missing any. Manage Messages
+# (removing stray reactions) is left out: panels publish and assign roles without it.
+PANEL_CHANNEL_PERMISSIONS = (("view_channel", "View Channel"), ("read_message_history", "Read Message History"),
+    ("send_messages", "Send Messages"), ("send_embeds", "Send Embeds"), ("react", "React"))
 PRIVILEGED = stoat.Permissions(manage_channels=True, manage_server=True, manage_permissions=True,
     manage_roles=True, manage_customization=True, kick_members=True, ban_members=True,
     timeout_members=True, assign_roles=True, manage_nicknames=True, remove_avatars=True,
@@ -239,6 +244,19 @@ class ReactionRoleFlow:
         self.extra_channels[channel_id] = (time.monotonic(), channel)
         return channel
 
+    @staticmethod
+    def missing_panel_permissions(channel, bot_member):
+        """Labels of the PANEL_CHANNEL_PERMISSIONS Stoatmod lacks in the channel. Empty when it can't be worked
+        out, so the channel stays selectable and Stoat has the last word when the panel is published."""
+        permissions_for = getattr(channel, "permissions_for", None)
+        if not callable(permissions_for):
+            return []
+        try:
+            permissions = permissions_for(bot_member)
+        except Exception:
+            return []
+        return [label for name, label in PANEL_CHANNEL_PERMISSIONS if getattr(permissions, name, None) is False]
+
     async def refresh_listed_channels(self, server_id):
         """Read Stoat's own channel list for the server; the directory then offers every channel in it."""
         try:
@@ -273,7 +291,7 @@ class ReactionRoleFlow:
         order = {channel_id: index for index, channel_id in enumerate(self.channel_ids_for(server))}
         text_channels = sorted((c for c in channels if isinstance(c, stoat.TextChannel)),
             key=lambda c: order.get(str(c.id), len(order)))
-        data = {"channels":[{"id":c.id,"name":c.name} for c in text_channels],
+        data = {"channels":[{"id":c.id,"name":c.name,"missing":self.missing_panel_permissions(c,bot_member)} for c in text_channels],
             "roles":[{"id":r.id,"name":r.name,"assignable":not self.role_error(server,bot_member,channels,r.id),
                       "reason":self.role_error(server,bot_member,channels,r.id)} for r in server.roles.values()],
             "emojis":[{"id":e.id,"name":e.name} for e in emojis]}
