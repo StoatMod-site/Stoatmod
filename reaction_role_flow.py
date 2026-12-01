@@ -6,6 +6,7 @@ from collections import defaultdict
 import contextlib
 import logging
 import time
+from datetime import datetime, timezone
 
 import stoat
 from stoat.cache import CacheContextType, UndefinedCacheContext
@@ -18,6 +19,9 @@ logger = logging.getLogger("stoat_moderator")
 # this long: later changes arrive as gateway events that update the same cache.
 # Every gateway reconnect clears the trust, because events may have been missed.
 MEMBER_TRUST_SECONDS = 300
+# A channel found only through the server's categories or Stoat's full channel list is looked
+# up at most this often (whether the bot could see it or not), so clicks don't refetch it.
+EXTRA_CHANNEL_SECONDS = 300
 PRIVILEGED = stoat.Permissions(manage_channels=True, manage_server=True, manage_permissions=True,
     manage_roles=True, manage_customization=True, kick_members=True, ban_members=True,
     timeout_members=True, assign_roles=True, manage_nicknames=True, remove_avatars=True,
@@ -79,6 +83,8 @@ class ReactionRoleFlow:
         self.pending_reactions = {}
         self.member_checked = {}
         self.snapshots = {}
+        self.listed_channels = {}  # server ID -> channel IDs from Stoat's own server listing
+        self.extra_channels = {}  # channel ID -> (monotonic time, channel or None when hidden or deleted)
 
     async def snapshot(self, channel, panel, since):
         """The panel message as read after `since`. Concurrent callers share one read.
@@ -192,8 +198,56 @@ class ReactionRoleFlow:
                 return cached
             async with semaphore:
                 return await self.bot.fetch_channel(channel_id)
-        channels = await asyncio.gather(*(fetch(cid) for cid in server.channel_ids))
+        own = list(server.channel_ids)
+        own_ids = {str(channel_id) for channel_id in own}
+        extra = [channel_id for channel_id in self.channel_ids_for(server) if channel_id not in own_ids]
+        channels = await asyncio.gather(*(fetch(cid) for cid in own), *(self.fetch_extra(cid, fetch) for cid in extra))
+        channels = [c for c in channels if c is not None and getattr(c, "server_id", server.id) == server.id]
         return server, bot_member, channels
+
+    def channel_ids_for(self, server):
+        """Every channel ID known for the server, uncategorised first and then by category, like Stoat shows them.
+
+        The cached server's own channel list can be far from complete (2026-12-01: 3 of a server's 59 channels)
+        while its categories and Stoat's full listing, fetched on each directory refresh, still name the rest."""
+        ids, seen = [], set()
+        raw_categories = getattr(server, "categories", None) or []
+        categories = list(raw_categories.values() if isinstance(raw_categories, dict) else raw_categories)
+        categorised = {str(c) for category in categories for c in (getattr(category, "channels", None) or [])}
+        listed = self.listed_channels.get(str(getattr(server, "id", "")), [])
+        ordered = [c for c in [*(getattr(server, "channel_ids", None) or []), *listed] if str(c) not in categorised]
+        ordered += [c for category in categories for c in (getattr(category, "channels", None) or [])]
+        for channel_id in map(str, ordered):
+            if channel_id and channel_id not in seen:
+                seen.add(channel_id)
+                ids.append(channel_id)
+        return ids
+
+    async def fetch_extra(self, channel_id, fetch):
+        """A channel missing from the cached server's own list; None when the bot can't see it or it is gone."""
+        get_channel = getattr(self.bot, "get_channel", None)
+        cached = get_channel(channel_id) if get_channel else None
+        if cached is not None:
+            return cached
+        remembered = self.extra_channels.get(channel_id)
+        if remembered is not None and time.monotonic() - remembered[0] < EXTRA_CHANNEL_SECONDS:
+            return remembered[1]
+        try:
+            channel = await fetch(channel_id)
+        except (stoat.Forbidden, stoat.NotFound):
+            channel = None
+        self.extra_channels[channel_id] = (time.monotonic(), channel)
+        return channel
+
+    async def refresh_listed_channels(self, server_id):
+        """Read Stoat's own channel list for the server; the directory then offers every channel in it."""
+        try:
+            listed = await self.bot.fetch_server(server_id)
+        except Exception:
+            logger.warning("reaction_role_channel_list_failed server_id=%s", server_id, exc_info=True)
+            return
+        self.listed_channels.pop(str(server_id), None)  # replaced, not merged, so deleted channels drop out
+        self.listed_channels[str(server_id)] = self.channel_ids_for(listed)
 
     def role_error(self, server, bot_member, channels, role_id):
         role = server.roles.get(role_id)
@@ -213,9 +267,13 @@ class ReactionRoleFlow:
         return None
 
     async def directory(self, server_id):
+        await self.refresh_listed_channels(server_id)
         server, bot_member, channels = await self.context(server_id)
         emojis = await server.fetch_emojis()
-        data = {"channels":[{"id":c.id,"name":c.name} for c in channels if isinstance(c,stoat.TextChannel)],
+        order = {channel_id: index for index, channel_id in enumerate(self.channel_ids_for(server))}
+        text_channels = sorted((c for c in channels if isinstance(c, stoat.TextChannel)),
+            key=lambda c: order.get(str(c.id), len(order)))
+        data = {"channels":[{"id":c.id,"name":c.name} for c in text_channels],
             "roles":[{"id":r.id,"name":r.name,"assignable":not self.role_error(server,bot_member,channels,r.id),
                       "reason":self.role_error(server,bot_member,channels,r.id)} for r in server.roles.values()],
             "emojis":[{"id":e.id,"name":e.name} for e in emojis]}

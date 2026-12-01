@@ -1486,7 +1486,7 @@ async def reaction_roles_api(request: web.Request) -> web.Response:
     store = _database(request).reaction_roles
     if request.method == "GET":
         directory = store.directory(server_id)
-        if directory is None:
+        if store.directory_is_stale(directory):  # channels and roles change while the tab is closed
             store.refresh_directory(server_id, user_id)
         return web.json_response({"panels":store.panels(server_id), "directory":directory})
     _require_csrf(request)

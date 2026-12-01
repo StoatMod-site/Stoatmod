@@ -269,6 +269,63 @@ class ReactionRoleTests(unittest.IsolatedAsyncioTestCase):
         self.channel.role_permissions["gaming"]=NS(allow=stoat.Permissions(manage_messages=True))
         self.assertIn("staff",flow.role_error(*(await flow.context("server")),"gaming"))
 
+    def text_channel(self, channel_id, overrides=None):
+        channel = Mock(spec=stoat.TextChannel)
+        channel.id, channel.name, channel.server_id = channel_id, f"name-{channel_id}", "server"
+        channel.role_permissions = overrides or {}
+        self.server.roles["bot"].name = "bot"  # the directory lists every role by name
+        return channel
+
+    async def test_directory_lists_channels_missing_from_the_cached_server(self):
+        # The cached server lists one channel; its category and Stoat's own listing name the rest.
+        own = self.text_channel("own")
+        self.server.channel_ids = ["own"]
+        self.server.categories = [NS(id="cat", title="Cat", channels=["c2", "c3"])]
+        self.server.get_member = Mock(return_value=self.bot_member)
+        self.bot.get_server = Mock(return_value=self.server)
+        self.bot.get_channel = Mock(side_effect=lambda cid: own if cid == "own" else None)
+        listed = NS(id="server", channel_ids=["own", "c4", "hidden", "gone", "c2", "c3"],
+            categories=[NS(id="cat", title="Cat", channels=["c2", "c3"])])
+        self.bot.fetch_server = AsyncMock(return_value=listed)
+        staff = {"gaming": NS(allow=stoat.Permissions(manage_messages=True))}
+        found = {"c2": self.text_channel("c2", staff), "c3": self.text_channel("c3"), "c4": self.text_channel("c4")}
+        async def fetch_channel(cid):
+            if cid == "hidden": raise stoat.Forbidden(NS(status=403), {"type": "Forbidden"})
+            if cid == "gone": raise stoat.NotFound(NS(status=404), {"type": "NotFound"})
+            return found[cid]
+        self.bot.fetch_channel = AsyncMock(side_effect=fetch_channel)
+        flow = ReactionRoleFlow(self.bot)
+
+        data = await flow.directory("server")
+
+        self.assertEqual([c["id"] for c in data["channels"]], ["own", "c4", "c2", "c3"])
+        gaming = next(r for r in data["roles"] if r["id"] == "gaming")
+        self.assertFalse(gaming["assignable"])  # the staff override sits in a channel the cache didn't list
+        self.assertEqual(self.store.directory("server")["channels"], data["channels"])
+        self.assertEqual(self.bot.fetch_channel.await_count, 5)
+        await flow.context("server")  # a member's click: no refetching inside five minutes
+        self.assertEqual(self.bot.fetch_channel.await_count, 5)
+        self.bot.fetch_server.assert_awaited_once()
+
+    async def test_directory_still_builds_when_stoats_listing_fails(self):
+        own = self.text_channel("own")
+        self.server.channel_ids = ["own"]
+        self.server.get_member = Mock(return_value=self.bot_member)
+        self.bot.get_server = Mock(return_value=self.server)
+        self.bot.get_channel = Mock(return_value=own)
+        self.bot.fetch_server = AsyncMock(side_effect=RuntimeError("Stoat is down"))
+        data = await ReactionRoleFlow(self.bot).directory("server")
+        self.assertEqual([c["id"] for c in data["channels"]], ["own"])
+
+    def test_directory_is_refreshed_once_it_is_ten_minutes_old(self):
+        stale = self.store.directory_is_stale
+        fresh_time = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        old_time = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat(timespec="seconds")
+        self.assertTrue(stale(None))
+        self.assertFalse(stale({"updated_at": fresh_time}))
+        self.assertTrue(stale({"updated_at": old_time}))
+        self.assertTrue(stale({"updated_at": "not a date"}))
+
     async def test_missing_channel_metadata_is_not_silently_ignored(self):
         self.bot.get_server=Mock(return_value=self.server)
         self.server.get_member=Mock(return_value=self.bot_member)

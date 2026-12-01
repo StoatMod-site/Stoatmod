@@ -65,6 +65,19 @@ class ReactionRoleStore:
         row = self.connection.execute("SELECT * FROM reaction_role_directory WHERE server_id=?", (server_id,)).fetchone()
         return {**json.loads(row["data_json"]), "updated_at": row["updated_at"]} if row else None
 
+    @staticmethod
+    def directory_is_stale(directory: dict | None, *, max_age_seconds: float = 600) -> bool:
+        """True when the dashboard should queue a refresh: channels and roles change while the tab is closed."""
+        if not directory:
+            return True
+        try:
+            updated = datetime.fromisoformat(str(directory.get("updated_at") or ""))
+        except ValueError:
+            return True
+        if updated.tzinfo is None:
+            updated = updated.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - updated).total_seconds() >= max_age_seconds
+
     def set_directory(self, server_id: str, data: dict):
         with self.connection:
             self.connection.execute("INSERT OR REPLACE INTO reaction_role_directory VALUES(?,?,?)", (server_id,json.dumps(data),now()))
