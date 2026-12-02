@@ -242,5 +242,100 @@ class JoinLimitFlowTests(DatabaseCase):
         self.assertIn("seuls les liens GifBox", body)
 
 
+class BypassCommandTests(DatabaseCase):
+    """~bypass ends both parts of join protection: the CAPTCHA restriction and the link/attachment limits."""
+
+    def setUp(self):
+        super().setUp()
+        bot = object.__new__(ModerationBot)
+        bot._state = SimpleNamespace(my_id="bot")
+        bot.database = self.db
+        bot._is_moderator = Mock(return_value=True)
+        bot._captcha_tasks = {}
+        bot._resolve_user_tag = AsyncMock(return_value="member#1")
+        bot._send_user_dm = AsyncMock(return_value=True)
+        bot.send_command_response = AsyncMock()
+        bot.send_log = AsyncMock()
+        bot.require_action_permissions = AsyncMock(return_value=True)
+        bot.join_limit_flow = JoinLimitFlow(bot)
+        self.bot = bot
+        self.member = SimpleNamespace(id="member", timeout=AsyncMock())
+        self.server = SimpleNamespace(id="server", name="Cafe", get_member=Mock(return_value=self.member))
+        self.db.set_log_channel("server", "mod-log")
+
+    def bypass(self, content="~bypass member Known regular"):
+        message = SimpleNamespace(content=content, author_id="moderator", channel_id="staff",
+                                  get_server=Mock(return_value=(self.server, "server")))
+        self.assertTrue(asyncio.run(self.bot.handle_command(message)))
+        return self.bot.send_command_response.await_args.args
+
+    def events(self):
+        return [row[0] for row in self.db.connection.execute(
+            "SELECT event_type FROM moderation_events WHERE event_type LIKE 'join_%bypassed' ORDER BY id")]
+
+    def test_ends_the_link_and_attachment_limits(self):
+        self.db.join_limits.start("server", "member")
+        _message, title, description = self.bypass()[:3]
+        self.assertIsNone(self.db.join_limits.expires_at("server", "member"))
+        self.assertEqual(title, "Join protection bypassed")
+        self.assertIn("**Action:** New-member link and attachment limits ended", description)
+        self.assertEqual(self.events(), ["join_protection_bypassed"])
+        self.member.timeout.assert_not_awaited()
+        dm_title, dm_body = self.bot._send_user_dm.await_args.args[1:3]
+        self.assertEqual(dm_title, "Join protection bypassed")
+        self.assertIn("Your join protection in **Cafe** was ended early by a moderator.", dm_body)
+        self.assertIn("You can now send attachments.", dm_body)  # GifBox-only link rules still apply
+        self.assertIn("**Reason:** Known regular", dm_body)
+        self.assertEqual(self.bot.send_log.await_args.args[1], "Join protection bypassed")
+
+    def test_ends_verification_and_limits_together(self):
+        self.db.join_limits.start("server", "member")
+        self.db.set_captcha_challenge("server", "member", "hash", "salt", "2099-01-01T00:00:00+00:00")
+        description = self.bypass()[2]
+        self.member.timeout.assert_awaited_once_with(None)
+        self.assertIsNone(self.db.get_captcha_challenge("server", "member"))
+        self.assertIsNone(self.db.join_limits.expires_at("server", "member"))
+        self.assertIn("**Action:** Verification restriction removed; New-member link and attachment limits ended", description)
+        self.assertEqual(self.events(), ["join_captcha_bypassed", "join_protection_bypassed"])
+
+    def test_names_only_what_the_server_limits(self):
+        self.db.join_limits.set_settings("server", {"enabled": True, "duration_seconds": 86400, "links": True, "attachments": False})
+        self.db.join_limits.start("server", "member")
+        self.assertIn("**Action:** New-member link limit ended", self.bypass()[2])
+
+    def test_reason_is_optional(self):
+        self.db.join_limits.start("server", "member")
+        self.db.set_captcha_challenge("server", "member", "hash", "salt", "2099-01-01T00:00:00+00:00")
+        _message, title, description = self.bypass("~bypass member")[:3]
+        self.assertEqual(title, "Join protection bypassed")
+        self.assertIn("**Reason:** No reason given", description)
+        self.member.timeout.assert_awaited_once_with(None)
+        self.assertIsNone(self.db.join_limits.expires_at("server", "member"))
+        self.assertNotIn("**Reason:**", self.bot._send_user_dm.await_args.args[2])
+        reasons = [json.loads(row[0])["reason"] for row in self.db.connection.execute(
+            "SELECT details_json FROM moderation_events WHERE event_type LIKE 'join_%bypassed'")]
+        self.assertEqual(reasons, [None, None])
+
+    def test_missing_user_shows_usage(self):
+        _message, title, description = self.bypass("~bypass")[:3]
+        self.assertEqual(title, "Verification bypass command")
+        self.assertIn("~bypass USER_ID [REASON]", description)
+
+    def test_nothing_to_bypass(self):
+        _message, title = self.bypass()[:2]
+        self.assertEqual(title, "Nothing to bypass")
+        self.bot._send_user_dm.assert_not_awaited()
+        self.assertEqual(self.events(), [])
+
+    def test_bypass_text_is_translated(self):
+        title, body = localize_delivery(
+            "fr", "Join protection bypassed",
+            "Your join protection in **Cafe** was ended early by a moderator. You can now send attachments.",
+        )
+        self.assertEqual(title, "Protection d’arrivée levée par un modérateur")
+        self.assertIn("a été levée plus tôt par un modérateur", body)
+        self.assertNotIn("was ended early", body)
+
+
 if __name__ == "__main__":
     unittest.main()

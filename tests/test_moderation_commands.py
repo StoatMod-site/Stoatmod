@@ -82,7 +82,7 @@ class ModerationCommandTests(unittest.IsolatedAsyncioTestCase):
                 self.bot._send_user_dm.assert_not_awaited()
 
     async def test_all_manual_actions_require_reasons(self):
-        for command in ("warn", "kick", "ban", "unban", "unmute", "approve", "deny", "bypass"):
+        for command in ("warn", "kick", "ban", "unban", "unmute", "approve", "deny"):
             for suffix in ("", ' ""', "   "):
                 with self.subTest(command=command, suffix=suffix):
                     await self.command(f"~{command} target{suffix}")
@@ -92,6 +92,13 @@ class ModerationCommandTests(unittest.IsolatedAsyncioTestCase):
         self.member.timeout.assert_not_awaited()
         self.bot._kick_member_with_reason.assert_not_awaited()
         self.assertEqual(self.db.list_moderation_cases("server", "target"), [])
+
+    async def test_bypass_reason_is_optional(self):
+        for suffix in ("", ' ""', "   "):
+            with self.subTest(suffix=suffix):
+                await self.command(f"~bypass target{suffix}")
+                # No reason prompt: the command goes on to look for join protection to lift.
+                self.assertEqual(self.bot.send_command_response.await_args.args[1], "Nothing to bypass")
 
     async def test_global_actions_require_reasons(self):
         for command in ("global_warn", "global_ban", "global_unban"):

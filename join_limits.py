@@ -250,6 +250,22 @@ class JoinLimitFlow:
             self.store.end(server_id, user_id)
         self.reminded.pop((server_id, user_id), None)
 
+    def has_window(self, server_id: str, user_id: str) -> bool:
+        """Whether the member is still inside their join protection window."""
+        return self.store is not None and self.store.expires_at(server_id, user_id) is not None
+
+    def end_by_moderator(self, server_id: str, user_id: str) -> list[str]:
+        """End the member's window now (``~bypass``). Returns what had been limited ("links", "attachments"),
+        or an empty list when the member had no window. The caller logs it and DMs the member."""
+        if not self.has_window(server_id, user_id) or not self.store.end(server_id, user_id):
+            return []
+        self.reminded.pop((server_id, user_id), None)
+        config = self.store.settings(server_id)
+        return [name for name in ("links", "attachments") if config[name]] or ["links", "attachments"]
+
+    def after_text(self, server_id: str) -> str:
+        return self._after_text(server_id)
+
     def blocked_reason(self, message: Any, server_id: str) -> str | None:
         """Why this message breaks the author's join protection, or None."""
         if self.store is None or not self.store.active(server_id):

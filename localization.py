@@ -107,7 +107,7 @@ Mention or ID. A reason is required, except for `~remove`. Mutes last 1 hour by 
 `~exclude ID` · `~include ID` - Stop or resume moderation in a channel or category
 `~join-protection` · `~link-protection` · `~nickname-protection` · `~spam-detection` · `~image-scanning` · `~moderator-exemption`
 `~auto-role` - Roles for new members
-`~bypass USER_ID REASON` - Let a member skip the CAPTCHA
+`~bypass USER_ID [REASON]` - Let a member skip the CAPTCHA and link/attachment limits
 `~approve` · `~deny USER_ID REASON` - Decide an application
 Changing a setting needs Manage Server.
 
@@ -141,7 +141,7 @@ Mention ou ID. Raison obligatoire, sauf `~remove`. Mute : 1 h par défaut. Jusqu
 `~exclude ID` · `~include ID` - Ignorer ou vérifier un salon/une catégorie
 `~join-protection` · `~link-protection` · `~nickname-protection` · `~spam-detection` · `~image-scanning` · `~moderator-exemption`
 `~auto-role` - Rôles des nouveaux membres
-`~bypass USER_ID RAISON` - Dispenser du CAPTCHA
+`~bypass USER_ID [RAISON]` - Lever la protection d’arrivée
 `~approve` · `~deny USER_ID RAISON` - Décider d’une candidature
 Modifier un réglage requiert Manage Server.
 
@@ -175,7 +175,7 @@ Menção ou ID. Motivo obrigatório, exceto em `~remove`. Mute: 1 h por omissão
 `~exclude ID` · `~include ID` - Ignorar ou verificar um canal/categoria
 `~join-protection` · `~link-protection` · `~nickname-protection` · `~spam-detection` · `~image-scanning` · `~moderator-exemption`
 `~auto-role` - Cargos para novos membros
-`~bypass USER_ID MOTIVO` - Dispensar do CAPTCHA
+`~bypass USER_ID [MOTIVO]` - Levantar a proteção de entrada
 `~approve` · `~deny USER_ID MOTIVO` - Decidir uma candidatura
 Alterar uma definição exige Manage Server.
 
@@ -209,7 +209,7 @@ Mención o ID. Motivo obligatorio, salvo en `~remove`. Mute: 1 h por defecto. In
 `~exclude ID` · `~include ID` - Ignorar o revisar un canal o categoría
 `~join-protection` · `~link-protection` · `~nickname-protection` · `~spam-detection` · `~image-scanning` · `~moderator-exemption`
 `~auto-role` - Roles para miembros nuevos
-`~bypass USER_ID MOTIVO` - Eximir del CAPTCHA
+`~bypass USER_ID [MOTIVO]` - Levantar la protección de entrada
 `~approve` · `~deny USER_ID MOTIVO` - Decidir una solicitud
 Cambiar un ajuste requiere Manage Server.
 
@@ -476,6 +476,16 @@ DELIVERY_PHRASES: dict[str, dict[str, str]] = {
         "One-day timeout removed": "Exclusion temporaire d’un jour retirée",
         "You're under join protection": "Vous êtes sous protection d’arrivée",
         "Join protection ended early": "La protection d’arrivée a pris fin plus tôt",
+        "Join protection bypassed": "Protection d’arrivée levée par un modérateur",
+        "** was ended early by a moderator.": "** a été levée plus tôt par un modérateur.",
+        "Nothing to bypass": "Aucune protection à lever",
+        "That user has no pending verification and no join protection limits on links or attachments in this server.": "Ce membre n’a ni vérification en attente ni limite de liens ou de pièces jointes liée à la protection d’arrivée sur ce serveur.",
+        "Verification restriction removed": "Restriction de vérification retirée",
+        "New-member link and attachment limits ended": "Limites de liens et de pièces jointes des nouveaux membres levées",
+        "New-member link limit ended": "Limite de liens des nouveaux membres levée",
+        "New-member attachment limit ended": "Limite de pièces jointes des nouveaux membres levée",
+        "Join protection limits ended": "Limites de la protection d’arrivée levées",
+        "No reason given": "Aucune raison indiquée",
         "** ended early because you were given moderator permissions (privilege escalation).": "** a pris fin plus tôt, car vous avez reçu des permissions de modération (élévation de privilèges).",
         "Welcome to **": "Bienvenue sur **",
         "As a new member, you can't send links or attachments there yet.": "En tant que nouveau membre, vous ne pouvez pas encore y envoyer de liens ni de pièces jointes.",
@@ -736,6 +746,16 @@ DELIVERY_PHRASES: dict[str, dict[str, str]] = {
         "One-day timeout removed": "Suspensão de um dia removida",
         "You're under join protection": "Está sob proteção de entrada",
         "Join protection ended early": "A proteção de entrada terminou mais cedo",
+        "Join protection bypassed": "Proteção de entrada levantada por um moderador",
+        "** was ended early by a moderator.": "** foi terminada mais cedo por um moderador.",
+        "Nothing to bypass": "Nenhuma proteção a levantar",
+        "That user has no pending verification and no join protection limits on links or attachments in this server.": "Este utilizador não tem verificação pendente nem limites de links ou anexos da proteção de entrada neste servidor.",
+        "Verification restriction removed": "Restrição de verificação removida",
+        "New-member link and attachment limits ended": "Limites de links e anexos de novos membros terminados",
+        "New-member link limit ended": "Limite de links de novos membros terminado",
+        "New-member attachment limit ended": "Limite de anexos de novos membros terminado",
+        "Join protection limits ended": "Limites da proteção de entrada terminados",
+        "No reason given": "Nenhum motivo indicado",
         "** ended early because you were given moderator permissions (privilege escalation).": "** terminou mais cedo porque recebeu permissões de moderação (escalada de privilégios).",
         "Welcome to **": "Bem-vindo a **",
         "As a new member, you can't send links or attachments there yet.": "Como novo membro, ainda não pode enviar links nem anexos lá.",
@@ -996,6 +1016,16 @@ DELIVERY_PHRASES: dict[str, dict[str, str]] = {
         "One-day timeout removed": "Suspensión de un día retirada",
         "You're under join protection": "Estás bajo protección de entrada",
         "Join protection ended early": "La protección de entrada terminó antes de tiempo",
+        "Join protection bypassed": "Protección de entrada levantada por un moderador",
+        "** was ended early by a moderator.": "** fue finalizada antes de tiempo por un moderador.",
+        "Nothing to bypass": "Ninguna protección que levantar",
+        "That user has no pending verification and no join protection limits on links or attachments in this server.": "Este usuario no tiene ninguna verificación pendiente ni límites de enlaces o archivos adjuntos por la protección de entrada en este servidor.",
+        "Verification restriction removed": "Restricción de verificación retirada",
+        "New-member link and attachment limits ended": "Límites de enlaces y archivos adjuntos para nuevos miembros finalizados",
+        "New-member link limit ended": "Límite de enlaces para nuevos miembros finalizado",
+        "New-member attachment limit ended": "Límite de archivos adjuntos para nuevos miembros finalizado",
+        "Join protection limits ended": "Límites de la protección de entrada finalizados",
+        "No reason given": "Sin motivo indicado",
         "** ended early because you were given moderator permissions (privilege escalation).": "** terminó antes de tiempo porque recibiste permisos de moderación (escalada de privilegios).",
         "Welcome to **": "Te damos la bienvenida a **",
         "As a new member, you can't send links or attachments there yet.": "Como miembro nuevo, todavía no puedes enviar enlaces ni archivos adjuntos allí.",

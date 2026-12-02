@@ -79,6 +79,12 @@ COMMAND_MESSAGE_PREFIXES = ("~", "/", "!")
 CAPTCHA_FAILED_ATTEMPTS_KICK_REASON = "Failed CAPTCHA"
 CAPTCHA_EXPIRED_KICK_REASON = "CAPTCHA timed out"
 CAPTCHA_DELIVERY_TIMEOUT_SECONDS = 20
+# ~bypass "Action" line when it ends a member's join protection window, by what had been limited.
+JOIN_LIMIT_BYPASS_ACTIONS = {
+    ("links", "attachments"): "New-member link and attachment limits ended",
+    ("links",): "New-member link limit ended",
+    ("attachments",): "New-member attachment limit ended",
+}
 ADMIN_CREDENTIAL_LOOKUP_TIMEOUT_SECONDS = 20
 ADMIN_CREDENTIAL_DM_TIMEOUT_SECONDS = 30
 SERVER_COMMAND_USAGES: dict[str, str] = {
@@ -99,7 +105,7 @@ SERVER_COMMAND_USAGES: dict[str, str] = {
     "~policy": "~policy [show|set TIMEOUT_COUNT KICK_COUNT BAN_COUNT|reset]",
     "~join-protection": "~join-protection [enable|disable|status]",
     "~auto-role": "~auto-role [ROLE_ID|add ROLE_ID|remove ROLE_ID|clear|list|status]",
-    "~bypass": "~bypass USER_ID REASON",
+    "~bypass": "~bypass USER_ID [REASON]",
     "~dashboard": "~dashboard",
     "~bump": "~bump",
     "~nickname-protection": "~nickname-protection [enable|disable|status]",
@@ -8946,70 +8952,109 @@ class ModerationBot(stoat.Client):
             return True
 
         if command == "~bypass":
-            reason = await self._require_command_reason(message, command, parts)
-            if reason is None:
-                return True
+            # The reason is optional for ~bypass (owner's choice, 2026-12-02); without one the log says so.
+            raw_reason = " ".join(parts[2:]).strip()
+            reason = raw_reason if raw_reason.strip("`\"' \t\r\n") else None
+            reason_text = reason or "No reason given"
+            user_id = self._parse_user_id(parts[1]) if len(parts) >= 2 else None
             application_store = getattr(self.database, "applications", None)
-            if len(parts) >= 2 and application_store is not None and application_store.pending(server_id, self._parse_user_id(parts[1])):
+            if user_id and application_store is not None and application_store.pending(server_id, user_id):
                 await self.send_command_response(message, "Application approval required",
                     "Use `~approve USER_ID REASON` for a submitted application. CAPTCHA bypass cannot approve an application.", color="#F59E0B")
                 return True
-            user_id = self._parse_user_id(parts[1])
             if not user_id:
                 await self.send_command_response(
                     message,
                     "Verification bypass command",
-                    "Usage: `~bypass USER_ID REASON`",
+                    "Usage: `~bypass USER_ID [REASON]`",
                     color="#F59E0B",
                 )
                 return True
+            # ~bypass covers both parts of join protection: the CAPTCHA verification restriction and the
+            # new-member limits on links and attachments (join_limits.py).
             challenge = self.database.get_captcha_challenge(server_id, user_id)
-            if challenge is None:
+            join_limits = getattr(self, "join_limit_flow", None)
+            limited = bool(join_limits is not None and join_limits.has_window(server_id, user_id))
+            if challenge is None and not limited:
                 await self.send_command_response(
                     message,
-                    "No pending verification",
-                    "That user does not have an active verification restriction in this server.",
+                    "Nothing to bypass",
+                    "That user has no pending verification and no join protection limits on links or "
+                    "attachments in this server.",
                     color="#ED4245",
                 )
-                return True
-            if not await self.require_action_permissions(server, "timeout_members"):
                 return True
             member = server.get_member(user_id)
-            try:
-                if member is None:
-                    member = await server.fetch_member(user_id)
-                await member.timeout(None)
-            except Exception:
-                logger.exception(
-                    "captcha_bypass_unmute_failed server_id=%s user_id=%s",
-                    server_id,
-                    user_id,
+            if challenge is not None:
+                if not await self.require_action_permissions(server, "timeout_members"):
+                    return True
+                try:
+                    if member is None:
+                        member = await server.fetch_member(user_id)
+                    await member.timeout(None)
+                except Exception:
+                    logger.exception(
+                        "captcha_bypass_unmute_failed server_id=%s user_id=%s",
+                        server_id,
+                        user_id,
+                    )
+                    await self.send_command_response(
+                        message,
+                        "Verification bypass failed",
+                        "I could not remove that member's timeout. Check my permissions and role position.",
+                        color="#ED4245",
+                    )
+                    return True
+                self.database.remove_captcha_challenge(server_id, user_id)
+                task = self._captcha_tasks.pop((server_id, user_id), None)
+                if task is not None:
+                    task.cancel()
+            ended_limits = join_limits.end_by_moderator(server_id, user_id) if limited else []
+            actions: list[str] = []
+            dm_parts: list[str] = []
+            if challenge is not None:
+                self.database.add_event(
+                    server_id=server_id,
+                    event_type="join_captcha_bypassed",
+                    user_id=user_id,
+                    actor_id=message.author_id,
+                    channel_id=message.channel_id,
+                    details={"reason": reason},
                 )
+                actions.append("Verification restriction removed")
+                dm_parts.append(
+                    f"A moderator approved your verification for **{server.name}**. "
+                    "Your temporary restriction has been removed."
+                )
+            if ended_limits:
+                self.database.add_event(
+                    server_id=server_id,
+                    event_type="join_protection_bypassed",
+                    user_id=user_id,
+                    actor_id=message.author_id,
+                    channel_id=message.channel_id,
+                    details={"reason": reason, "limits": ended_limits},
+                )
+                actions.append(JOIN_LIMIT_BYPASS_ACTIONS.get(tuple(ended_limits), "Join protection limits ended"))
+                dm_parts.append(
+                    f"Your join protection in **{server.name}** was ended early by a moderator."
+                    + join_limits.after_text(server_id)
+                )
+            if not actions:  # the window ended between the check and the bypass
                 await self.send_command_response(
                     message,
-                    "Verification bypass failed",
-                    "I could not remove that member's timeout. Check my permissions and role position.",
+                    "Nothing to bypass",
+                    "That user has no pending verification and no join protection limits on links or "
+                    "attachments in this server.",
                     color="#ED4245",
                 )
                 return True
-            self.database.remove_captcha_challenge(server_id, user_id)
-            task = self._captcha_tasks.pop((server_id, user_id), None)
-            if task is not None:
-                task.cancel()
             user_tag = await self._resolve_user_tag(user_id, member)
-            self.database.add_event(
-                server_id=server_id,
-                event_type="join_captcha_bypassed",
-                user_id=user_id,
-                actor_id=message.author_id,
-                channel_id=message.channel_id,
-                details={"reason": reason},
-            )
+            title = "Join protection bypassed" if ended_limits else "Verification bypassed"
             await self._send_user_dm(
                 user_id,
-                "Verification bypassed",
-                f"A moderator approved your verification for **{server.name}**. "
-                f"Your temporary restriction has been removed.\n\n**Reason:** {reason}",
+                title,
+                "\n\n".join(dm_parts) + (f"\n\n**Reason:** {reason}" if reason else ""),
                 server_id=server_id,
                 user=member,
                 color="#3BA55D",
@@ -9017,15 +9062,13 @@ class ModerationBot(stoat.Client):
             description = (
                 f"**User:** `{user_tag}`\n"
                 f"**Moderator:** <@{message.author_id}>\n"
-                f"**Action:** Verification restriction removed\n**Reason:** {reason}"
+                f"**Action:** {'; '.join(actions)}\n**Reason:** {reason_text}"
             )
-            await self.send_command_response(
-                message, "Verification bypassed", description, color="#3BA55D"
-            )
+            await self.send_command_response(message, title, description, color="#3BA55D")
             if self.database.get_log_channel(server_id) != message.channel_id:
                 await self.send_log(
                     server_id,
-                    "Join verification bypassed",
+                    "Join protection bypassed" if ended_limits else "Join verification bypassed",
                     description,
                     color="#3BA55D",
                 )
