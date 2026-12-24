@@ -49,6 +49,7 @@ from admin_credentials import ADMIN_PASSWORD_LIFETIME_DAYS, generate_temporary_p
 from application_flow import ApplicationFlow
 from reaction_role_flow import ReactionRoleFlow
 from channel_cache import ensure_message_channel_cached
+from embed_compat import accept_new_embeds, preview_picture_url
 from gateway_access import AccessWatcher
 from db_connection import start_guard
 from join_limits import JoinLimitFlow, format_duration as format_join_limit_duration
@@ -355,6 +356,7 @@ def configure_logging(path: str) -> None:
 class ModerationBot(stoat.Client):
     def __init__(self, settings: Settings) -> None:
         super().__init__(cache=stoat.MapCache(messages_max_size=0))
+        accept_new_embeds(self.state.parser)
         # ``stoat.Client`` exposes a read-only ``settings`` property, so keep
         # this application's configuration under a distinct attribute.
         self.moderation_settings = settings
@@ -10634,9 +10636,8 @@ class ModerationBot(stoat.Client):
                 images.append((f"{prefix}:{index}", embed.url))
             elif isinstance(embed, stoat.WebsiteEmbed):
                 # A pasted link's preview picture is shown in the channel just like an upload.
-                preview = getattr(embed, "image", None)
-                preview_url = getattr(preview, "url", None)
-                if isinstance(preview_url, str) and preview_url.startswith("https://"):
+                preview_url = preview_picture_url(embed)
+                if preview_url is not None:
                     images.append((f"{prefix}:{index}:preview", preview_url))
             elif isinstance(embed, stoat.TextEmbed):
                 media = embed.media
