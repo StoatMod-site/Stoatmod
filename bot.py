@@ -76,6 +76,11 @@ GLOBAL_COMMAND_OWNER_ID = os.getenv("GLOBAL_COMMAND_OWNER_ID", "").strip() or "0
 SUPPORT_EMAIL = "admin@modstoat.site"
 SUPPORT_SERVER_URL = "https://stt.gg/PCaYw69F"
 COMMAND_MESSAGE_PREFIXES = ("~", "/", "!")
+# A Stoatmod command: one tilde directly before a complete command name. Markdown, spaced tildes and
+# approximate quantities are ordinary text.
+BOT_COMMAND_PATTERN = re.compile(r"~[A-Za-z][A-Za-z0-9_-]*(?:\s|$)")
+# Commands of other Stoat bots whose text is kept out of the AI check. Every other protection still applies.
+EXTERNAL_COMMAND_PATTERN = re.compile(r"\.(?:hl|f)(?:\s|$)", re.IGNORECASE)
 CAPTCHA_FAILED_ATTEMPTS_KICK_REASON = "Failed CAPTCHA"
 CAPTCHA_EXPIRED_KICK_REASON = "CAPTCHA timed out"
 CAPTCHA_DELIVERY_TIMEOUT_SECONDS = 20
@@ -1032,7 +1037,13 @@ class ModerationBot(stoat.Client):
                         if moderation_action == "warn":
                             member = server.get_member(user_id) or await server.fetch_member(user_id)
                             if self._moderator_is_exempt(server.id, server, member):
-                                raise PermissionError("Elevated members cannot be warned")
+                                raise PermissionError(
+                                    "This member has moderator permissions and moderator "
+                                    "exemption is enabled, so moderators can't be warned. "
+                                    "Turn off moderator exemption (run "
+                                    "~moderator-exemption disable, or disable it in the "
+                                    "dashboard settings) to warn moderators."
+                                )
                             warning_id = self.database.add_warning(
                                 server_id=server.id,
                                 user_id=user_id,
@@ -8208,11 +8219,78 @@ class ModerationBot(stoat.Client):
             server = await self.fetch_server(server_id)
         return server, server_id
 
+    async def process_message(self, message: stoat.Message) -> None:
+        """Run a Stoatmod command, or check any other message against the server's protections.
+
+        Only real Stoatmod commands skip the link, join-limit and AI checks. A message that merely starts with
+        a command character ("!", "/" or "~ ") is moderated like any other, so a prefix is not a way round them."""
+        content = message.content.strip()
+        in_scope = self.message_is_in_scope(message)
+        if BOT_COMMAND_PATTERN.match(content):
+            # Commands count toward the member's spam rate, so a burst of them is still spam. Excluded channels
+            # and exempt moderators skip the spam check only: the command itself runs everywhere.
+            if (
+                in_scope
+                and not await self._message_author_is_moderator(message)
+                and await self.handle_spam(message)
+            ):
+                return
+            if await self._run_command(message):
+                return
+        if not in_scope:
+            return
+        if await self._message_author_is_moderator(message):
+            return
+        if await self.handle_link_filter(message):
+            return
+        if await self.handle_join_limits(message):
+            return
+        if await self.handle_spam(message):
+            return
+        if message.attachments or message.embeds:
+            logger.info(
+                "media_message_received message_id=%s channel_id=%s "
+                "attachments=%d embeds=%d",
+                message.id,
+                message.channel_id,
+                len(message.attachments),
+                len(message.embeds),
+            )
+        elif EXTERNAL_COMMAND_PATTERN.match(content):
+            return
+        self.dispatch_scan(message)
+
+    async def _run_command(self, message: stoat.Message) -> bool:
+        """Run a command. If it crashes, tell the member instead of staying silent."""
+        try:
+            return await self.handle_command(message)
+        except Exception:
+            # Log the command name only: what a member typed after it is message content.
+            logger.exception(
+                "command_handler_failed channel_id=%s author_id=%s command=%s",
+                message.channel_id,
+                message.author_id,
+                message.content.split(maxsplit=1)[0].lower()[:40],
+            )
+            try:
+                await self.send_command_response(
+                    message,
+                    "Command failed",
+                    "Something went wrong while running that command, so it did not "
+                    "complete. The error has been logged. Please try again, and if it "
+                    "keeps happening reach the support team with `~support`.",
+                    color="#ED4245",
+                )
+            except Exception:
+                logger.exception(
+                    "command_failure_notice_failed channel_id=%s",
+                    message.channel_id,
+                )
+            return True
+
     async def handle_command(self, message: stoat.Message) -> bool:
         content = message.content.strip()
-        # Markdown, spaced tildes and approximate quantities are ordinary text.
-        # Commands use one tilde directly before a complete command-name token.
-        if not re.match(r"~[A-Za-z][A-Za-z0-9_-]*(?:\s|$)", content):
+        if not BOT_COMMAND_PATTERN.match(content):
             return False
 
         parts = content.split(maxsplit=2)
@@ -8396,7 +8474,7 @@ class ModerationBot(stoat.Client):
             owner_id = str(getattr(server, "owner_id", "") or "")
             get_author_member = getattr(message, "get_author_as_member", None)
             member = get_author_member() if callable(get_author_member) else None
-            if member is None and callable(getattr(server, "fetch_member", None)):
+            if member is None and message.author_id != owner_id and callable(getattr(server, "fetch_member", None)):
                 try:
                     member = await server.fetch_member(message.author_id)
                 except Exception:
@@ -8439,7 +8517,10 @@ class ModerationBot(stoat.Client):
             await self.send_command_response(
                 message,
                 "Permission denied",
-                "Moderator permissions are required for that command.",
+                "Moderator permissions are required for that command.\n\n"
+                "**To fix this:** ask the server owner to give your role one of "
+                "these permissions: Manage Messages, Timeout Members, Kick Members, "
+                "Ban Members, Manage Nicknames, or Manage Server.",
                 color="#ED4245",
             )
             return True
@@ -8541,7 +8622,6 @@ class ModerationBot(stoat.Client):
                     color="#F59E0B",
                 )
                 return True
-            await self.refresh_dashboard_server(server)
             code = "".join(
                 secrets.choice(DASHBOARD_CODE_ALPHABET) for _ in range(8)
             )
@@ -8604,6 +8684,14 @@ class ModerationBot(stoat.Client):
                 "Check your DMs. The one-time code expires in 10 minutes.",
                 color="#3BA55D",
             )
+            try:
+                await self.refresh_dashboard_server(server)
+            except Exception:
+                logger.warning(
+                    "dashboard_snapshot_refresh_after_login_failed server_id=%s",
+                    server_id,
+                    exc_info=True,
+                )
             return True
 
         if command == "~case":
@@ -9912,7 +10000,12 @@ class ModerationBot(stoat.Client):
                 await self.send_command_response(
                     message,
                     "Moderator exempt",
-                    "Moderators cannot receive moderation warnings or automatic actions.",
+                    "I can't warn this member: they have moderator permissions and "
+                    "**moderator exemption** is enabled for this server, so moderators "
+                    "are protected from warnings and automatic actions.\n\n"
+                    "**To warn moderators anyway:** a member with the **Manage Server** "
+                    "permission can run `~moderator-exemption disable` "
+                    "(check the current setting with `~moderator-exemption status`).",
                     color="#F59E0B",
                 )
                 return True
@@ -11204,28 +11297,7 @@ def main() -> None:
             return
         if await client.handle_dashboard_automations(message):
             return
-        if await client.handle_command(message):
-            return
-        if not client.message_is_in_scope(message):
-            return
-        if await client._message_author_is_moderator(message):
-            return
-        if await client.handle_link_filter(message):
-            return
-        if await client.handle_join_limits(message):
-            return
-        if await client.handle_spam(message):
-            return
-        if message.attachments or message.embeds:
-            logger.info(
-                "media_message_received message_id=%s channel_id=%s "
-                "attachments=%d embeds=%d",
-                message.id,
-                message.channel_id,
-                len(message.attachments),
-                len(message.embeds),
-            )
-        client.dispatch_scan(message)
+        await client.process_message(message)
 
     @client.on(stoat.MessageAppendEvent)
     async def on_message_append(event: stoat.MessageAppendEvent, /) -> None:
